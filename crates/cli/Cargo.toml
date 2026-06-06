@@ -1,0 +1,17 @@
+[package]
+description = "Command line interface for temper"
+edition.workspace = true
+license.workspace = true
+name = "temper-cli"
+repository.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "temper"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+temper-loader = { path = "../loader" }

@@ -1,0 +1,12 @@
+[package]
+description = "GGUF parsing and model file loading for temper"
+edition.workspace = true
+license.workspace = true
+name = "temper-loader"
+repository.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
