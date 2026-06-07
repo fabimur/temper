@@ -10,3 +10,4 @@ version.workspace = true
 workspace = true
 
 [dependencies]
+thiserror = "2.0.21"
