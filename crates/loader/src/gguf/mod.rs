@@ -4,10 +4,12 @@
 //! key-value pairs, the tensor infos, padding up to the alignment, and the tensor data.
 //! Everything is little-endian.
 
+mod builder;
 mod error;
 mod reader;
 mod value;
 
+pub use builder::GgufBuilder;
 pub use error::{GgufError, Result};
 use reader::Reader;
 pub use value::{Array, Metadata, Value, ValueType};

@@ -117,3 +117,69 @@ fn rejects_deeply_nested_arrays() {
         Err(GgufError::NestingTooDeep { .. })
     ));
 }
+
+fn strings(items: &[&str]) -> Value {
+    Value::Array(Array {
+        elem_type: ValueType::String,
+        items: items.iter().map(|s| Value::String((*s).to_owned())).collect(),
+    })
+}
+
+#[test]
+fn round_trips_every_value_type() {
+    let values = [
+        ("a.u8", Value::U8(200)),
+        ("a.i8", Value::I8(-3)),
+        ("a.u16", Value::U16(65_000)),
+        ("a.i16", Value::I16(-300)),
+        ("a.u32", Value::U32(4_000_000_000)),
+        ("a.i32", Value::I32(-70_000)),
+        ("a.f32", Value::F32(1e-5)),
+        ("a.bool", Value::Bool(true)),
+        ("a.str", Value::String("héllo".to_owned())),
+        ("a.u64", Value::U64(u64::MAX)),
+        ("a.i64", Value::I64(i64::MIN)),
+        ("a.f64", Value::F64(10_000.0)),
+        ("a.tokens", strings(&["<s>", "</s>", "▁the"])),
+        (
+            "a.empty",
+            Value::Array(Array {
+                elem_type: ValueType::I32,
+                items: Vec::new(),
+            }),
+        ),
+    ];
+    let mut builder = GgufBuilder::new();
+    for (key, value) in &values {
+        builder = builder.kv(key, value.clone());
+    }
+    let gguf = Gguf::parse(&builder.build()).unwrap();
+
+    assert_eq!(gguf.metadata.len(), values.len());
+    for (key, value) in &values {
+        assert_eq!(gguf.metadata.get(key), Some(value), "{key}");
+    }
+    // File order is kept.
+    let keys: Vec<&str> = gguf.metadata.iter().map(|(k, _)| k).collect();
+    assert_eq!(keys, values.iter().map(|(k, _)| *k).collect::<Vec<_>>());
+}
+
+#[test]
+fn rejects_duplicate_keys() {
+    let bytes = GgufBuilder::new().kv("k", Value::U8(1)).kv("k", Value::U8(2)).build();
+    assert!(matches!(Gguf::parse(&bytes), Err(GgufError::DuplicateKey(key)) if key == "k"));
+}
+
+#[test]
+fn accepts_v2_files() {
+    let bytes = GgufBuilder::new().version(2).kv("k", Value::U8(1)).build();
+    assert_eq!(Gguf::parse(&bytes).unwrap().version, 2);
+}
+
+#[test]
+fn integer_accessor_ignores_the_stored_width() {
+    assert_eq!(Value::U8(7).as_u64(), Some(7));
+    assert_eq!(Value::I64(7).as_u64(), Some(7));
+    assert_eq!(Value::I32(-1).as_u64(), None);
+    assert_eq!(Value::F32(7.0).as_u64(), None);
+}
