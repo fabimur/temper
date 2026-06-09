@@ -6,9 +6,11 @@
 
 mod error;
 mod reader;
+mod value;
 
 pub use error::{GgufError, Result};
 use reader::Reader;
+pub use value::{Array, Metadata, Value, ValueType};
 
 pub const MAGIC: [u8; 4] = *b"GGUF";
 
@@ -16,7 +18,7 @@ pub const MAGIC: [u8; 4] = *b"GGUF";
 pub struct Gguf {
     pub version: u32,
     pub tensor_count: u64,
-    pub metadata_count: u64,
+    pub metadata: Metadata,
 }
 
 impl Gguf {
@@ -35,58 +37,15 @@ impl Gguf {
         let tensor_count = r.u64()?;
         let metadata_count = r.u64()?;
 
+        let metadata = Metadata::read(&mut r, metadata_count)?;
+
         Ok(Self {
             version,
             tensor_count,
-            metadata_count,
+            metadata,
         })
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn header(magic: &[u8; 4], version: u32) -> Vec<u8> {
-        let mut bytes = magic.to_vec();
-        bytes.extend_from_slice(&version.to_le_bytes());
-        bytes.extend_from_slice(&0u64.to_le_bytes());
-        bytes.extend_from_slice(&0u64.to_le_bytes());
-        bytes
-    }
-
-    #[test]
-    fn parses_an_empty_v3_file() {
-        let gguf = Gguf::parse(&header(b"GGUF", 3)).unwrap();
-        assert_eq!(gguf.version, 3);
-        assert_eq!(gguf.tensor_count, 0);
-    }
-
-    #[test]
-    fn rejects_bad_magic() {
-        assert!(matches!(Gguf::parse(&header(b"GGML", 3)), Err(GgufError::BadMagic(_))));
-    }
-
-    #[test]
-    fn rejects_unknown_versions() {
-        assert!(matches!(
-            Gguf::parse(&header(b"GGUF", 1)),
-            Err(GgufError::UnsupportedVersion(1))
-        ));
-        assert!(matches!(
-            Gguf::parse(&header(b"GGUF", 4)),
-            Err(GgufError::UnsupportedVersion(4))
-        ));
-    }
-
-    #[test]
-    fn rejects_truncated_header() {
-        let bytes = header(b"GGUF", 3);
-        for len in 0..bytes.len() {
-            assert!(matches!(
-                Gguf::parse(&bytes[..len]),
-                Err(GgufError::UnexpectedEof { .. })
-            ));
-        }
-    }
-}
+mod tests;

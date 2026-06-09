@@ -26,4 +26,23 @@ pub enum GgufError {
 
     #[error("unsupported gguf version {0} (only 2 and 3 are supported)")]
     UnsupportedVersion(u32),
+
+    #[error("unknown metadata value type {ty} at offset {offset}")]
+    UnknownValueType { ty: u32, offset: usize },
+
+    #[error("invalid bool byte {value:#04x} at offset {offset}")]
+    InvalidBool { value: u8, offset: usize },
+
+    #[error("metadata arrays nested too deeply at offset {offset}")]
+    NestingTooDeep { offset: usize },
+
+    #[error("duplicate metadata key `{0}`")]
+    DuplicateKey(String),
+
+    #[error("{what} count {count} cannot fit in the {available} bytes left in the file")]
+    CountTooLarge {
+        what: &'static str,
+        count: u64,
+        available: usize,
+    },
 }
