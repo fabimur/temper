@@ -45,4 +45,24 @@ pub enum GgufError {
         count: u64,
         available: usize,
     },
+
+    #[error("general.alignment must be a non-zero power of two, got {0}")]
+    BadAlignment(String),
+
+    #[error("tensor `{name}` has {n_dims} dimensions (max {max})")]
+    TooManyDims { name: String, n_dims: u32, max: u32 },
+
+    #[error("tensor `{name}`: shape {dims:?} overflows")]
+    ShapeOverflow { name: String, dims: Vec<u64> },
+
+    #[error("duplicate tensor name `{0}`")]
+    DuplicateTensor(String),
+
+    #[error("tensor `{name}`: {dtype} needs a row length that is a multiple of {block}, got {row}")]
+    BadBlockShape {
+        name: String,
+        dtype: String,
+        block: u64,
+        row: u64,
+    },
 }

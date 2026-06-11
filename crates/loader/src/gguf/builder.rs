@@ -2,11 +2,21 @@
 //! is valid except for the one thing it wants to break.
 
 use super::MAGIC;
+use super::tensor::GgmlType;
 use super::value::Value;
+
+struct Tensor {
+    name: String,
+    dims: Vec<u64>,
+    dtype: GgmlType,
+    data: Vec<u8>,
+}
 
 pub struct GgufBuilder {
     version: u32,
+    alignment: u64,
     kvs: Vec<(String, Value)>,
+    tensors: Vec<Tensor>,
 }
 
 impl Default for GgufBuilder {
@@ -19,7 +29,9 @@ impl GgufBuilder {
     pub fn new() -> Self {
         Self {
             version: 3,
+            alignment: super::DEFAULT_ALIGNMENT,
             kvs: Vec::new(),
+            tensors: Vec::new(),
         }
     }
 
@@ -33,11 +45,29 @@ impl GgufBuilder {
         self
     }
 
+    /// Sets `general.alignment`. The key is written for you.
+    pub fn alignment(mut self, alignment: u32) -> Self {
+        self.alignment = alignment.into();
+        self.kv("general.alignment", Value::U32(alignment))
+    }
+
+    /// Adds a tensor. `dims` are in GGUF order (innermost dimension first) and `data`
+    /// is written as is, without checking it against the shape.
+    pub fn tensor(mut self, name: &str, dims: &[u64], dtype: GgmlType, data: Vec<u8>) -> Self {
+        self.tensors.push(Tensor {
+            name: name.to_owned(),
+            dims: dims.to_vec(),
+            dtype,
+            data,
+        });
+        self
+    }
+
     pub fn build(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&MAGIC);
         out.extend_from_slice(&self.version.to_le_bytes());
-        out.extend_from_slice(&(0u64).to_le_bytes());
+        out.extend_from_slice(&(self.tensors.len() as u64).to_le_bytes());
         out.extend_from_slice(&(self.kvs.len() as u64).to_le_bytes());
 
         for (key, value) in &self.kvs {
@@ -46,8 +76,33 @@ impl GgufBuilder {
             write_value(&mut out, value);
         }
 
+        let mut offset = 0u64;
+        for tensor in &self.tensors {
+            write_string(&mut out, &tensor.name);
+            out.extend_from_slice(&(tensor.dims.len() as u32).to_le_bytes());
+            for dim in &tensor.dims {
+                out.extend_from_slice(&dim.to_le_bytes());
+            }
+            out.extend_from_slice(&tensor.dtype.code().to_le_bytes());
+            out.extend_from_slice(&offset.to_le_bytes());
+            offset = (offset + tensor.data.len() as u64).next_multiple_of(self.alignment);
+        }
+
+        if !self.tensors.is_empty() {
+            pad(&mut out, self.alignment);
+        }
+        for tensor in &self.tensors {
+            out.extend_from_slice(&tensor.data);
+            pad(&mut out, self.alignment);
+        }
+
         out
     }
+}
+
+fn pad(out: &mut Vec<u8>, alignment: u64) {
+    let len = (out.len() as u64).next_multiple_of(alignment);
+    out.resize(len as usize, 0);
 }
 
 fn write_string(out: &mut Vec<u8>, s: &str) {

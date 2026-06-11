@@ -13,6 +13,7 @@ fn parses_an_empty_v3_file() {
     let gguf = Gguf::parse(&header(b"GGUF", 3, 0, 0)).unwrap();
     assert_eq!(gguf.version, 3);
     assert!(gguf.metadata.is_empty());
+    assert!(gguf.tensors.is_empty());
 }
 
 #[test]
@@ -182,4 +183,143 @@ fn integer_accessor_ignores_the_stored_width() {
     assert_eq!(Value::I64(7).as_u64(), Some(7));
     assert_eq!(Value::I32(-1).as_u64(), None);
     assert_eq!(Value::F32(7.0).as_u64(), None);
+}
+
+fn f32_bytes(values: &[f32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// Encodes one tensor info by hand, for the cases the builder would refuse to produce.
+fn with_tensor_info(name: &str, dims: &[u64], dtype: u32, offset: u64) -> Vec<u8> {
+    let mut bytes = header(b"GGUF", 3, 1, 0);
+    bytes.extend_from_slice(&(name.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(name.as_bytes());
+    bytes.extend_from_slice(&(dims.len() as u32).to_le_bytes());
+    for dim in dims {
+        bytes.extend_from_slice(&dim.to_le_bytes());
+    }
+    bytes.extend_from_slice(&dtype.to_le_bytes());
+    bytes.extend_from_slice(&offset.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn reads_tensor_infos() {
+    let bytes = GgufBuilder::new()
+        .kv("general.architecture", Value::String("llama".to_owned()))
+        .tensor("token_embd.weight", &[4, 3], GgmlType::F32, f32_bytes(&[0.5; 12]))
+        .tensor("blk.0.attn_q.weight", &[32, 2], GgmlType::Q4_0, vec![0; 36])
+        .tensor("output_norm.weight", &[4], GgmlType::F16, vec![0; 8])
+        .build();
+    let gguf = Gguf::parse(&bytes).unwrap();
+
+    assert_eq!(gguf.tensors.len(), 3);
+    assert_eq!(gguf.alignment, 32);
+    assert_eq!(gguf.data_offset % 32, 0);
+
+    let embd = gguf.tensor("token_embd.weight").unwrap();
+    assert_eq!(
+        (embd.dims.as_slice(), embd.dtype, embd.offset),
+        ([4, 3].as_slice(), GgmlType::F32, 0)
+    );
+    assert_eq!((embd.n_elements, embd.n_bytes), (12, Some(48)));
+
+    // 48 bytes of f32 round up to 64, then two Q4_0 blocks of 18 bytes round up to 64 more.
+    let attn = gguf.tensor("blk.0.attn_q.weight").unwrap();
+    assert_eq!((attn.offset, attn.n_elements, attn.n_bytes), (64, 64, Some(36)));
+    assert_eq!(gguf.tensor("output_norm.weight").unwrap().offset, 128);
+    assert!(gguf.tensor("nope").is_none());
+}
+
+#[test]
+fn honours_a_custom_alignment() {
+    let bytes = GgufBuilder::new()
+        .alignment(8)
+        .tensor("a", &[1], GgmlType::F32, f32_bytes(&[1.0]))
+        .tensor("b", &[1], GgmlType::F32, f32_bytes(&[2.0]))
+        .build();
+    let gguf = Gguf::parse(&bytes).unwrap();
+    assert_eq!(gguf.alignment, 8);
+    assert_eq!(gguf.tensor("b").unwrap().offset, 8);
+}
+
+#[test]
+fn rejects_bad_alignments() {
+    for value in [
+        Value::U32(0),
+        Value::U32(24),
+        Value::String("32".to_owned()),
+        Value::U64(1 << 40),
+    ] {
+        let bytes = GgufBuilder::new().kv("general.alignment", value).build();
+        assert!(matches!(Gguf::parse(&bytes), Err(GgufError::BadAlignment(_))));
+    }
+}
+
+#[test]
+fn keeps_unknown_tensor_types_inspectable() {
+    // Q4_K: known layout, not runnable. 99: nothing known about it.
+    let bytes = GgufBuilder::new()
+        .tensor("k", &[256], GgmlType::Other(12), vec![0; 144])
+        .tensor("x", &[5], GgmlType::Other(99), vec![0; 5])
+        .build();
+    let gguf = Gguf::parse(&bytes).unwrap();
+    let k = gguf.tensor("k").unwrap();
+    assert_eq!(
+        (k.dtype.name().as_str(), k.dtype.is_supported(), k.n_bytes),
+        ("Q4_K", false, Some(144))
+    );
+    let x = gguf.tensor("x").unwrap();
+    assert_eq!((x.dtype.name().as_str(), x.n_bytes), ("unknown(99)", None));
+}
+
+#[test]
+fn rejects_too_many_dimensions() {
+    let bytes = with_tensor_info("t", &[1, 1, 1, 1, 1], 0, 0);
+    assert!(matches!(
+        Gguf::parse(&bytes),
+        Err(GgufError::TooManyDims { n_dims: 5, .. })
+    ));
+    // The count is checked before the dims are read, so a huge one cannot allocate.
+    let mut bytes = header(b"GGUF", 3, 1, 0);
+    bytes.extend_from_slice(&0u64.to_le_bytes());
+    bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+    bytes.extend_from_slice(&[0; 32]);
+    assert!(matches!(Gguf::parse(&bytes), Err(GgufError::TooManyDims { .. })));
+}
+
+#[test]
+fn rejects_shapes_that_overflow() {
+    let bytes = with_tensor_info("t", &[1 << 40, 1 << 40], 0, 0);
+    assert!(matches!(Gguf::parse(&bytes), Err(GgufError::ShapeOverflow { .. })));
+    // Element count fits in a u64, byte count does not.
+    let bytes = with_tensor_info("t", &[1 << 62], 0, 0);
+    assert!(matches!(Gguf::parse(&bytes), Err(GgufError::ShapeOverflow { .. })));
+}
+
+#[test]
+fn rejects_quantized_rows_that_are_not_whole_blocks() {
+    let bytes = with_tensor_info("t", &[48, 2], 2, 0);
+    assert!(matches!(
+        Gguf::parse(&bytes),
+        Err(GgufError::BadBlockShape { block: 32, row: 48, .. })
+    ));
+}
+
+#[test]
+fn rejects_duplicate_tensor_names() {
+    let bytes = GgufBuilder::new()
+        .tensor("t", &[1], GgmlType::F32, f32_bytes(&[1.0]))
+        .tensor("t", &[1], GgmlType::F32, f32_bytes(&[2.0]))
+        .build();
+    assert!(matches!(Gguf::parse(&bytes), Err(GgufError::DuplicateTensor(name)) if name == "t"));
+}
+
+#[test]
+fn rejects_tensor_counts_larger_than_the_file() {
+    let bytes = header(b"GGUF", 3, u64::MAX / 2, 0);
+    assert!(matches!(
+        Gguf::parse(&bytes),
+        Err(GgufError::CountTooLarge { what: "tensor", .. })
+    ));
 }
