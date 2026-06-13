@@ -65,4 +65,15 @@ pub enum GgufError {
         block: u64,
         row: u64,
     },
+
+    #[error("tensor `{name}`: offset {offset} is not a multiple of the alignment {alignment}")]
+    MisalignedTensor { name: String, offset: u64, alignment: u64 },
+
+    #[error("tensor `{name}`: {size} bytes at offset {offset} do not fit in the data section ({data_len} bytes)")]
+    TensorOutOfBounds {
+        name: String,
+        offset: u64,
+        size: u64,
+        data_len: u64,
+    },
 }

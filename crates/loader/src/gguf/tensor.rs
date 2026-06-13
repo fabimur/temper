@@ -169,4 +169,25 @@ impl TensorInfo {
             n_bytes,
         })
     }
+
+    /// Checks that the data lies inside a data section of `data_len` bytes.
+    pub(crate) fn check_bounds(&self, alignment: u64, data_len: u64) -> Result<()> {
+        if self.offset % alignment != 0 {
+            return Err(GgufError::MisalignedTensor {
+                name: self.name.clone(),
+                offset: self.offset,
+                alignment,
+            });
+        }
+        let size = self.n_bytes.unwrap_or(0);
+        match self.offset.checked_add(size) {
+            Some(end) if end <= data_len => Ok(()),
+            _ => Err(GgufError::TensorOutOfBounds {
+                name: self.name.clone(),
+                offset: self.offset,
+                size,
+                data_len,
+            }),
+        }
+    }
 }

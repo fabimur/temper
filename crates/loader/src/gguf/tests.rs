@@ -323,3 +323,55 @@ fn rejects_tensor_counts_larger_than_the_file() {
         Err(GgufError::CountTooLarge { what: "tensor", .. })
     ));
 }
+
+#[test]
+fn rejects_misaligned_tensor_offsets() {
+    let mut bytes = with_tensor_info("t", &[1], 0, 4);
+    bytes.resize(256, 0);
+    assert!(matches!(
+        Gguf::parse(&bytes),
+        Err(GgufError::MisalignedTensor {
+            offset: 4,
+            alignment: 32,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn rejects_tensors_past_the_end_of_the_file() {
+    // Offset beyond the data section.
+    let mut bytes = with_tensor_info("t", &[1], 0, 1 << 20);
+    bytes.resize(256, 0);
+    assert!(matches!(Gguf::parse(&bytes), Err(GgufError::TensorOutOfBounds { .. })));
+    // Offset fine, data too long.
+    let mut bytes = with_tensor_info("t", &[1000], 0, 0);
+    bytes.resize(256, 0);
+    assert!(matches!(
+        Gguf::parse(&bytes),
+        Err(GgufError::TensorOutOfBounds { size: 4000, .. })
+    ));
+    // offset + size overflows.
+    let mut bytes = with_tensor_info("t", &[8], 0, u64::MAX - 31);
+    bytes.resize(256, 0);
+    assert!(matches!(Gguf::parse(&bytes), Err(GgufError::TensorOutOfBounds { .. })));
+}
+
+#[test]
+fn every_truncation_of_a_valid_file_is_an_error() {
+    let bytes = GgufBuilder::new()
+        .kv("general.name", Value::String("tiny".to_owned()))
+        .kv("tokenizer.ggml.tokens", strings(&["a", "b", "c"]))
+        .tensor("a", &[4, 3], GgmlType::F32, f32_bytes(&[1.0; 12]))
+        .tensor("b", &[32], GgmlType::Q8_0, vec![7; 34])
+        .build();
+    let gguf = Gguf::parse(&bytes).unwrap();
+    // The builder pads after the last tensor; those bytes are not needed.
+    let last = gguf.tensor("b").unwrap();
+    let needed = (gguf.data_offset + last.offset + last.n_bytes.unwrap()) as usize;
+
+    for len in 0..needed {
+        assert!(Gguf::parse(&bytes[..len]).is_err(), "prefix of {len} bytes parsed");
+    }
+    assert!(Gguf::parse(&bytes[..needed]).is_ok());
+}

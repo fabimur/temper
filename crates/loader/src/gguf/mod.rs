@@ -73,6 +73,10 @@ impl Gguf {
         }
 
         let data_offset = (r.position() as u64).next_multiple_of(alignment);
+        let data_len = (bytes.len() as u64).saturating_sub(data_offset);
+        for info in &tensors {
+            info.check_bounds(alignment, data_len)?;
+        }
 
         Ok(Self {
             version,
