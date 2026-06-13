@@ -76,4 +76,10 @@ pub enum GgufError {
         size: u64,
         data_len: u64,
     },
+
+    #[error("tensor `{name}` has unsupported type {dtype}")]
+    UnsupportedTensorType { name: String, dtype: String },
+
+    #[error("tensor `{0}` not found")]
+    TensorNotFound(String),
 }

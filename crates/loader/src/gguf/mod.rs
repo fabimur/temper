@@ -6,6 +6,7 @@
 
 mod builder;
 mod error;
+mod file;
 mod reader;
 mod tensor;
 mod value;
@@ -14,6 +15,7 @@ use std::collections::HashMap;
 
 pub use builder::GgufBuilder;
 pub use error::{GgufError, Result};
+pub use file::GgufFile;
 use reader::Reader;
 pub use tensor::{GgmlType, TensorInfo};
 pub use value::{Array, Metadata, Value, ValueType};
