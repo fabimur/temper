@@ -8,7 +8,7 @@ pub type Result<T> = std::result::Result<T, GgufError>;
 
 #[derive(Debug, Error)]
 pub enum GgufError {
-    #[error("i/o error: {0}")]
+    #[error("i/o error")]
     Io(#[from] io::Error),
 
     #[error("unexpected end of file at offset {offset}: needed {needed} bytes, {available} left")]
