@@ -1,6 +1,7 @@
 //! Metadata values: the typed key-value section of a GGUF file.
 
 use std::collections::HashMap;
+use std::fmt;
 
 use super::error::{GgufError, Result};
 use super::reader::Reader;
@@ -276,5 +277,48 @@ impl Metadata {
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
         self.entries.iter().map(|(k, v)| (k.as_str(), v))
+    }
+}
+
+/// How many array items and string characters `Display` prints before eliding the rest.
+const DISPLAY_ITEMS: usize = 6;
+const DISPLAY_CHARS: usize = 96;
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::U8(v) => write!(f, "{v}"),
+            Self::I8(v) => write!(f, "{v}"),
+            Self::U16(v) => write!(f, "{v}"),
+            Self::I16(v) => write!(f, "{v}"),
+            Self::U32(v) => write!(f, "{v}"),
+            Self::I32(v) => write!(f, "{v}"),
+            Self::F32(v) => write!(f, "{v}"),
+            Self::Bool(v) => write!(f, "{v}"),
+            Self::U64(v) => write!(f, "{v}"),
+            Self::I64(v) => write!(f, "{v}"),
+            Self::F64(v) => write!(f, "{v}"),
+            Self::String(s) => {
+                if s.chars().count() <= DISPLAY_CHARS {
+                    write!(f, "{s:?}")
+                } else {
+                    let head: String = s.chars().take(DISPLAY_CHARS).collect();
+                    write!(f, "{head:?}... ({} bytes)", s.len())
+                }
+            }
+            Self::Array(a) => {
+                write!(f, "[")?;
+                for (i, item) in a.items.iter().take(DISPLAY_ITEMS).enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{item}")?;
+                }
+                if a.items.len() > DISPLAY_ITEMS {
+                    write!(f, ", ... ({} items)", a.items.len())?;
+                }
+                write!(f, "]")
+            }
+        }
     }
 }
