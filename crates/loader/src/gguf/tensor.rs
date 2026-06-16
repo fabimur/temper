@@ -145,7 +145,7 @@ impl TensorInfo {
             Some((block_elements, block_bytes)) => {
                 // Blocks never straddle rows, so the row length has to be a whole number of them.
                 let row = dims.first().copied().unwrap_or(1);
-                if row % block_elements != 0 {
+                if !row.is_multiple_of(block_elements) {
                     return Err(GgufError::BadBlockShape {
                         name,
                         dtype: dtype.name(),
@@ -172,7 +172,7 @@ impl TensorInfo {
 
     /// Checks that the data lies inside a data section of `data_len` bytes.
     pub(crate) fn check_bounds(&self, alignment: u64, data_len: u64) -> Result<()> {
-        if self.offset % alignment != 0 {
+        if !self.offset.is_multiple_of(alignment) {
             return Err(GgufError::MisalignedTensor {
                 name: self.name.clone(),
                 offset: self.offset,
