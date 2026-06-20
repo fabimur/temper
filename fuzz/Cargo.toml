@@ -1,0 +1,22 @@
+[package]
+edition = "2024"
+name = "temper-fuzz"
+publish = false
+version = "0.0.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+temper-loader = { path = "../crates/loader" }
+
+[[bin]]
+bench = false
+doc = false
+name = "gguf_parse"
+path = "fuzz_targets/gguf_parse.rs"
+test = false
+
+# Not part of the main workspace: it needs nightly and libfuzzer.
+[workspace]
