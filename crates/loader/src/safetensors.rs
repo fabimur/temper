@@ -175,8 +175,8 @@ impl SafeTensors {
         self.entries.keys().map(String::as_str)
     }
 
-    pub fn tensor<'a>(&'a self, name: &'a str) -> Result<TensorView<'a>> {
-        let Some(entry) = self.entries.get(name) else {
+    pub fn tensor(&self, name: &str) -> Result<TensorView<'_>> {
+        let Some((name, entry)) = self.entries.get_key_value(name) else {
             return Err(SafetensorsError::NotFound(name.to_owned()));
         };
         Ok(TensorView {
