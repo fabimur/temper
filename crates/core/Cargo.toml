@@ -1,0 +1,13 @@
+[package]
+description = "Tensor, dtype and backend abstractions for temper"
+edition.workspace = true
+license.workspace = true
+name = "temper-core"
+repository.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror = "2.0.21"
