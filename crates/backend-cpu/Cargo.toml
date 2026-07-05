@@ -1,0 +1,15 @@
+[package]
+description = "Reference CPU kernels for temper"
+edition.workspace = true
+license.workspace = true
+name = "temper-backend-cpu"
+repository.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bytemuck = "1.25.2"
+half = "2.7.1"
+temper-core = { path = "../core" }
