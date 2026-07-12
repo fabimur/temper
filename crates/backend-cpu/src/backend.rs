@@ -380,4 +380,24 @@ mod tests {
                 .is_err()
         );
     }
+
+    #[test]
+    fn kv_cache_tracks_its_length() {
+        let mut cache = temper_core::KvCache::new(&CpuBackend, 2, 8, 4).unwrap();
+        assert_eq!((cache.len(), cache.capacity(), cache.n_layers()), (0, 8, 2));
+        let (k, v) = cache.layer_mut(1);
+        assert_eq!((k.shape(), v.shape()), ([8, 4], [8, 4]));
+
+        cache.advance(5).unwrap();
+        assert_eq!(cache.remaining(), 3);
+        assert!(cache.advance(4).is_err());
+        assert_eq!(cache.len(), 5);
+
+        cache.truncate(2);
+        assert_eq!(cache.len(), 2);
+        cache.truncate(6);
+        assert_eq!(cache.len(), 2);
+        cache.clear();
+        assert!(cache.is_empty());
+    }
 }
