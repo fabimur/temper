@@ -1,8 +1,9 @@
 //! A GGUF file mapped into memory.
 
 use std::fs::File;
-use std::ops::Deref;
+use std::ops::{Deref, Range};
 use std::path::Path;
+use std::sync::Arc;
 
 use memmap2::Mmap;
 
@@ -17,7 +18,7 @@ use super::{Gguf, TensorInfo};
 #[derive(Debug)]
 pub struct GgufFile {
     gguf: Gguf,
-    mmap: Mmap,
+    mmap: Arc<Mmap>,
 }
 
 impl GgufFile {
@@ -30,7 +31,10 @@ impl GgufFile {
         // files are not expected to change under a running process.
         let mmap = unsafe { Mmap::map(&file)? };
         let gguf = Gguf::parse(&mmap)?;
-        Ok(Self { gguf, mmap })
+        Ok(Self {
+            gguf,
+            mmap: Arc::new(mmap),
+        })
     }
 
     /// Size of the whole file in bytes.
@@ -52,6 +56,17 @@ impl GgufFile {
 
     /// Same as [`tensor_data`](Self::tensor_data) for an info that came from this file.
     pub fn data(&self, info: &TensorInfo) -> Result<&[u8]> {
+        Ok(&self.mmap[self.data_range(info)?])
+    }
+
+    /// The whole file, shared. Together with [`data_range`](Self::data_range) this
+    /// lets a backend keep a weight alive without copying it or borrowing from `self`.
+    pub fn bytes(&self) -> Arc<dyn AsRef<[u8]> + Send + Sync> {
+        self.mmap.clone()
+    }
+
+    /// Where a tensor's data sits inside [`bytes`](Self::bytes).
+    pub fn data_range(&self, info: &TensorInfo) -> Result<Range<usize>> {
         let n_bytes = match info.n_bytes {
             Some(n_bytes) if info.dtype.is_supported() => n_bytes,
             _ => {
@@ -64,10 +79,10 @@ impl GgufFile {
         // Offset and size were checked against the file length when it was parsed, but
         // `info` is a plain struct anyone can build, so this still must not panic.
         let start = self.gguf.data_offset.checked_add(info.offset);
-        let range = start.and_then(|start| Some(start as usize..start.checked_add(n_bytes)? as usize));
-        match range.and_then(|range| self.mmap.get(range)) {
-            Some(bytes) => Ok(bytes),
-            None => Err(GgufError::TensorOutOfBounds {
+        let end = start.and_then(|start| start.checked_add(n_bytes));
+        match (start, end) {
+            (Some(start), Some(end)) if end <= self.mmap.len() as u64 => Ok(start as usize..end as usize),
+            _ => Err(GgufError::TensorOutOfBounds {
                 name: info.name.clone(),
                 offset: info.offset,
                 size: n_bytes,
@@ -116,6 +131,12 @@ mod tests {
         assert_eq!(file.tensor_data("a").unwrap(), a);
         assert_eq!(file.tensor_data("b").unwrap(), b);
         assert!(matches!(file.tensor_data("c"), Err(GgufError::TensorNotFound(_))));
+
+        // The shared view outlives the file handle.
+        let range = file.data_range(file.tensor("b").unwrap()).unwrap();
+        let shared = file.bytes();
+        drop(file);
+        assert_eq!(&(*shared).as_ref()[range], b);
     }
 
     #[test]
