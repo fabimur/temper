@@ -1,0 +1,15 @@
+[package]
+description = "Model configs and forward passes for temper"
+edition.workspace = true
+license.workspace = true
+name = "temper-models"
+repository.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+temper-core = { path = "../core" }
+temper-loader = { path = "../loader" }
+thiserror = "2.0.21"
