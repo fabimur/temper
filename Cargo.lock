@@ -371,6 +371,7 @@ dependencies = [
 name = "temper-models"
 version = "0.1.0"
 dependencies = [
+ "temper-backend-cpu",
  "temper-core",
  "temper-loader",
  "thiserror",

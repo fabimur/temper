@@ -13,3 +13,6 @@ workspace = true
 temper-core = { path = "../core" }
 temper-loader = { path = "../loader" }
 thiserror = "2.0.21"
+
+[dev-dependencies]
+temper-backend-cpu = { path = "../backend-cpu" }
