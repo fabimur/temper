@@ -150,15 +150,26 @@ def write_gguf(path: Path, arch: str, model: torch.nn.Module) -> None:
 def write_golden(path: Path, model: torch.nn.Module) -> None:
     gen = torch.Generator().manual_seed(SEED + 1)
     input_ids = torch.randint(0, model.config.vocab_size, (1, SEQ_LEN), generator=gen)
+
+    # output_hidden_states is not enough: its last entry has already been through
+    # the final norm. Hooks give the raw output of every layer.
+    layer_outputs: list[torch.Tensor] = []
+
+    def keep(_module, _inputs, output) -> None:
+        layer_outputs.append(output[0] if isinstance(output, tuple) else output)
+
+    hooks = [layer.register_forward_hook(keep) for layer in model.model.layers]
     with torch.no_grad():
         out = model(input_ids, output_hidden_states=True)
-        final_norm = model.model.norm(out.hidden_states[-1])
+    for hook in hooks:
+        hook.remove()
 
     tensors = {"input_ids": input_ids[0].numpy().astype(np.int32)}
     # hidden.0 is the embedding output, hidden.N the output of layer N-1.
-    for i, hidden in enumerate(out.hidden_states):
-        tensors[f"hidden.{i}"] = hidden[0].numpy()
-    tensors["final_norm"] = final_norm[0].numpy()
+    tensors["hidden.0"] = out.hidden_states[0][0].numpy()
+    for i, hidden in enumerate(layer_outputs):
+        tensors[f"hidden.{i + 1}"] = hidden[0].numpy()
+    tensors["final_norm"] = out.hidden_states[-1][0].numpy()
     tensors["logits"] = out.logits[0].numpy()
     save_file(tensors, path)
 
