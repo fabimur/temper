@@ -10,7 +10,7 @@ repos:
 
       - id: clippy
         name: clippy
-        entry: cargo clippy --all-targets --all-features --
+        entry: cargo clippy --workspace --all-targets --
         args: [-D, warnings]
         language: system
         types: [rust]
@@ -29,6 +29,37 @@ repos:
         language: system
         files: \.toml$
         pass_filenames: true
+
+      - id: ruff-check
+        name: ruff check
+        entry: ruff check
+        language: system
+        types: [python]
+
+      - id: ruff-format
+        name: ruff format
+        entry: ruff format
+        language: system
+        types: [python]
+
+      - id: typos
+        name: typos
+        entry: typos
+        language: system
+        pass_filenames: false
+
+      - id: actionlint
+        name: actionlint
+        entry: actionlint
+        language: system
+        files: ^\.github/workflows/
+        pass_filenames: true
+
+      - id: gitleaks
+        name: gitleaks
+        entry: gitleaks git --pre-commit --staged --redact --no-banner
+        language: system
+        pass_filenames: false
 
       - id: committed
         name: conventional commits
