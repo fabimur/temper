@@ -1,0 +1,52 @@
+name: Fuzz
+
+# The parser reads untrusted files, so it gets fuzzed on a schedule as well as
+# whenever it changes. A crash uploads the input that caused it.
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: How long to fuzz for
+        default: "300"
+  pull_request:
+    paths:
+      - crates/loader/src/gguf/**
+      - fuzz/**
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  gguf-parse:
+    name: gguf parser
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install nightly
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Cache cargo registry and build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+
+      - name: Install cargo-fuzz
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+
+      - name: Fuzz
+        working-directory: fuzz
+        env:
+          SECONDS_TO_FUZZ: ${{ inputs.seconds || '120' }}
+        run: cargo +nightly fuzz run gguf_parse -- -max_total_time="$SECONDS_TO_FUZZ" -rss_limit_mb=2048
+
+      - name: Upload the crashing input
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts
