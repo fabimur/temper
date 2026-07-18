@@ -1,0 +1,7 @@
+[files]
+# Generated fixtures: token pieces and multilingual sample text, not prose.
+extend-exclude = ["tests/fixtures/", "tools/golden/make_tokenizer.py"]
+
+[default.extend-words]
+# "ser" and friends show up as GGUF/ggml identifiers.
+ggml = "ggml"
