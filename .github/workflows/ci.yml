@@ -64,3 +64,20 @@ jobs:
         uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  fixtures:
+    name: fixtures are reproducible
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      # The tokenizer is trained deterministically, so regenerating it must be a no-op.
+      # The model fixtures depend on the torch build and are not checked here.
+      - name: Regenerate the tokenizer fixture
+        run: uv run tools/golden/make_tokenizer.py
+
+      - name: Fail if it changed
+        run: git diff --exit-code tests/fixtures/tiny-tokenizer.json tests/fixtures/tokenizer-golden.json
