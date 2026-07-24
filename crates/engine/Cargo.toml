@@ -1,0 +1,16 @@
+[package]
+description = "Sampling, detokenization and the generation loop for temper"
+edition.workspace = true
+license.workspace = true
+name = "temper-engine"
+repository.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+temper-core = { path = "../core" }
+temper-loader = { path = "../loader" }
+temper-models = { path = "../models" }
+thiserror = "2.0.21"

@@ -1050,6 +1050,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "temper-engine"
+version = "0.1.0"
+dependencies = [
+ "temper-core",
+ "temper-loader",
+ "temper-models",
+ "thiserror",
+]
+
+[[package]]
 name = "temper-loader"
 version = "0.1.0"
 dependencies = [
