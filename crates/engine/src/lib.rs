@@ -3,3 +3,4 @@
 pub mod detokenizer;
 pub mod rng;
 pub mod sampler;
+pub mod stop;
