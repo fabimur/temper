@@ -52,6 +52,10 @@ impl Backend for CpuBackend {
         "cpu"
     }
 
+    fn activation_dtype(&self) -> DType {
+        DType::F32
+    }
+
     fn alloc(&self, rows: usize, cols: usize) -> Result<CpuTensor> {
         Ok(tensor::owned(rows, cols, vec![0.0; rows * cols]))
     }

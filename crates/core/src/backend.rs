@@ -35,6 +35,9 @@ pub trait Backend {
 
     fn name(&self) -> &'static str;
 
+    /// The element type of activations and of the key/value cache.
+    fn activation_dtype(&self) -> crate::DType;
+
     /// A zeroed activation tensor.
     fn alloc(&self, rows: usize, cols: usize) -> Result<Tensor<Self::Storage>>;
 
