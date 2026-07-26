@@ -71,7 +71,10 @@ pub struct ModelConfig {
     pub bos_id: Option<u32>,
     /// Whether the tokenizer is expected to prepend BOS.
     pub add_bos: bool,
-    /// Every token id that ends generation.
+    /// The end-of-sequence token the file declares, which chat templates refer to as
+    /// `eos_token`.
+    pub eos_id: Option<u32>,
+    /// Every token id that ends generation: `eos_id` plus the end-of-turn tokens.
     pub eos_ids: Vec<u32>,
     pub chat_template: Option<String>,
 }
@@ -190,6 +193,7 @@ impl ModelConfig {
             rope_scale,
             tied_embeddings: gguf.tensor("output.weight").is_none(),
             bos_id: token_id("bos_token_id")?,
+            eos_id: token_id("eos_token_id")?,
             add_bos: gguf
                 .metadata
                 .get("tokenizer.ggml.add_bos_token")
@@ -327,7 +331,7 @@ mod tests {
         assert_eq!(c.vocab_size, 5);
         // eos from the key, plus the end-of-turn tokens found by name.
         assert_eq!(c.eos_ids, [2, 4]);
-        assert_eq!(c.bos_id, Some(2));
+        assert_eq!((c.bos_id, c.eos_id), (Some(2), Some(4)));
         assert!(!c.tied_embeddings);
         assert_eq!(c.chat_template.as_deref(), Some("{{ messages }}"));
     }
