@@ -14,3 +14,6 @@ temper-core = { path = "../core" }
 temper-loader = { path = "../loader" }
 temper-models = { path = "../models" }
 thiserror = "2.0.21"
+
+[dev-dependencies]
+temper-backend-cpu = { path = "../backend-cpu" }
