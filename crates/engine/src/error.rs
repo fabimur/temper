@@ -23,6 +23,9 @@ pub enum EngineError {
     #[error(transparent)]
     Backend(#[from] temper_core::Error),
 
+    #[error("the tokenizer has {tokenizer} tokens but the model only has {model}; is this the right tokenizer.json?")]
+    VocabMismatch { tokenizer: usize, model: usize },
+
     #[error("the prompt is empty")]
     EmptyPrompt,
 
