@@ -5,12 +5,36 @@ use temper_core::{Attention, Backend, DType, Error, MappedBytes, Result, RopeLay
 use crate::kernels::{act, attention, matmul, norm, rope};
 use crate::tensor::{self, CpuStorage, CpuTensor};
 
-#[derive(Debug, Default, Clone, Copy)]
-pub struct CpuBackend;
+/// Threads beyond this stop helping: the matmuls are limited by memory bandwidth,
+/// and on Apple Silicon the cores past the first few are efficiency cores.
+const MAX_THREADS: usize = 8;
+
+#[derive(Debug, Clone, Copy)]
+pub struct CpuBackend {
+    threads: usize,
+}
+
+impl Default for CpuBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl CpuBackend {
+    /// A backend that spreads large matmuls over the available cores.
     pub fn new() -> Self {
-        Self
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        Self::with_threads(cores.min(MAX_THREADS))
+    }
+
+    pub fn with_threads(threads: usize) -> Self {
+        Self {
+            threads: threads.max(1),
+        }
+    }
+
+    pub fn threads(&self) -> usize {
+        self.threads
     }
 }
 
@@ -121,7 +145,15 @@ impl Backend for CpuBackend {
     fn matmul(&self, x: &CpuTensor, w: &CpuTensor) -> Result<CpuTensor> {
         check_matmul("matmul", x, w)?;
         let mut out = vec![0.0; x.rows * w.rows];
-        matmul::matmul(x.storage.as_f32(), w.storage.as_f32(), None, w.cols, w.rows, &mut out);
+        matmul::matmul_parallel(
+            x.storage.as_f32(),
+            w.storage.as_f32(),
+            None,
+            w.cols,
+            w.rows,
+            &mut out,
+            self.threads,
+        );
         Ok(tensor::owned(x.rows, w.rows, out))
     }
 
@@ -130,7 +162,15 @@ impl Backend for CpuBackend {
         row_vector("matmul_add", "bias", bias, w.rows)?;
         let mut out = vec![0.0; x.rows * w.rows];
         let bias = Some(bias.storage.as_f32());
-        matmul::matmul(x.storage.as_f32(), w.storage.as_f32(), bias, w.cols, w.rows, &mut out);
+        matmul::matmul_parallel(
+            x.storage.as_f32(),
+            w.storage.as_f32(),
+            bias,
+            w.cols,
+            w.rows,
+            &mut out,
+            self.threads,
+        );
         Ok(tensor::owned(x.rows, w.rows, out))
     }
 
@@ -273,6 +313,9 @@ impl Backend for CpuBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[allow(non_upper_case_globals)]
+    const CpuBackend: super::CpuBackend = super::CpuBackend { threads: 1 };
 
     fn t(rows: usize, cols: usize, values: &[f32]) -> CpuTensor {
         CpuBackend.from_f32(values, rows, cols).unwrap()

@@ -29,7 +29,7 @@ struct Fixture {
 fn load() -> Fixture {
     let file = GgufFile::open(fixture("tiny-llama.gguf")).unwrap();
     Fixture {
-        model: Llama::load(&CpuBackend, &file).unwrap(),
+        model: Llama::load(&CpuBackend::new(), &file).unwrap(),
         tokenizer: Tokenizer::from_file(fixture("tiny-tokenizer.json")).unwrap(),
     }
 }
@@ -52,7 +52,7 @@ fn seeded(seed: u64, max_tokens: usize) -> GenerateParams {
 fn run(f: &Fixture, session: &mut Session<CpuBackend>, prompt: &[u32], params: &GenerateParams) -> Generation {
     generate(
         &f.model,
-        &CpuBackend,
+        &CpuBackend::new(),
         f.tokenizer.clone(),
         session,
         prompt,
@@ -65,7 +65,7 @@ fn run(f: &Fixture, session: &mut Session<CpuBackend>, prompt: &[u32], params: &
 #[test]
 fn stops_at_max_tokens_and_reports_usage() {
     let f = load();
-    let mut session = Session::new(&f.model, &CpuBackend, 64).unwrap();
+    let mut session = Session::new(&f.model, &CpuBackend::new(), 64).unwrap();
     let out = run(&f, &mut session, &PROMPT, &seeded(1, 10));
     assert_eq!(out.finish_reason, FinishReason::Length);
     assert_eq!(
@@ -83,7 +83,7 @@ fn the_seed_decides_the_output() {
     let text = |seed| {
         run(
             &f,
-            &mut Session::new(&f.model, &CpuBackend, 64).unwrap(),
+            &mut Session::new(&f.model, &CpuBackend::new(), 64).unwrap(),
             &PROMPT,
             &seeded(seed, 24),
         )
@@ -99,14 +99,14 @@ fn the_seed_decides_the_output() {
     };
     let a = run(
         &f,
-        &mut Session::new(&f.model, &CpuBackend, 64).unwrap(),
+        &mut Session::new(&f.model, &CpuBackend::new(), 64).unwrap(),
         &PROMPT,
         &greedy,
     )
     .text;
     let b = run(
         &f,
-        &mut Session::new(&f.model, &CpuBackend, 64).unwrap(),
+        &mut Session::new(&f.model, &CpuBackend::new(), 64).unwrap(),
         &PROMPT,
         &greedy,
     )
@@ -117,11 +117,11 @@ fn the_seed_decides_the_output() {
 #[test]
 fn streamed_pieces_add_up_to_the_text() {
     let f = load();
-    let mut session = Session::new(&f.model, &CpuBackend, 64).unwrap();
+    let mut session = Session::new(&f.model, &CpuBackend::new(), 64).unwrap();
     let mut streamed = String::new();
     let out = generate(
         &f.model,
-        &CpuBackend,
+        &CpuBackend::new(),
         f.tokenizer.clone(),
         &mut session,
         &PROMPT,
@@ -141,7 +141,7 @@ fn a_stop_string_ends_generation_and_is_not_returned() {
     let f = load();
     let full = run(
         &f,
-        &mut Session::new(&f.model, &CpuBackend, 64).unwrap(),
+        &mut Session::new(&f.model, &CpuBackend::new(), 64).unwrap(),
         &PROMPT,
         &seeded(5, 32),
     )
@@ -158,7 +158,7 @@ fn a_stop_string_ends_generation_and_is_not_returned() {
     };
     let out = run(
         &f,
-        &mut Session::new(&f.model, &CpuBackend, 64).unwrap(),
+        &mut Session::new(&f.model, &CpuBackend::new(), 64).unwrap(),
         &PROMPT,
         &params,
     );
@@ -170,11 +170,11 @@ fn a_stop_string_ends_generation_and_is_not_returned() {
 #[test]
 fn the_callback_can_cancel() {
     let f = load();
-    let mut session = Session::new(&f.model, &CpuBackend, 64).unwrap();
+    let mut session = Session::new(&f.model, &CpuBackend::new(), 64).unwrap();
     let mut calls = 0;
     let out = generate(
         &f.model,
-        &CpuBackend,
+        &CpuBackend::new(),
         f.tokenizer.clone(),
         &mut session,
         &PROMPT,
@@ -204,20 +204,20 @@ fn a_session_reuses_the_shared_prefix() {
     let longer: Vec<u32> = PROMPT.iter().copied().chain([32, 87, 104, 121]).collect();
     let fresh = run(
         &f,
-        &mut Session::new(&f.model, &CpuBackend, 64).unwrap(),
+        &mut Session::new(&f.model, &CpuBackend::new(), 64).unwrap(),
         &longer,
         &params,
     );
 
     // Same session: first the short prompt, then one that extends it.
-    let mut session = Session::new(&f.model, &CpuBackend, 64).unwrap();
+    let mut session = Session::new(&f.model, &CpuBackend::new(), 64).unwrap();
     run(&f, &mut session, &PROMPT, &params);
     let reused = run(&f, &mut session, &longer, &params);
     assert_eq!(reused.cached_tokens, 6);
     assert_eq!(reused.text, fresh.text);
 
     // Repeating a prompt exactly still has to run its last token.
-    let mut session = Session::new(&f.model, &CpuBackend, 64).unwrap();
+    let mut session = Session::new(&f.model, &CpuBackend::new(), 64).unwrap();
     let first = run(&f, &mut session, &PROMPT, &params);
     let again = run(&f, &mut session, &PROMPT, &params);
     assert_eq!(again.cached_tokens, 5);
@@ -231,7 +231,7 @@ fn a_session_reuses_the_shared_prefix() {
 #[test]
 fn generation_stops_when_the_context_is_full() {
     let f = load();
-    let mut session = Session::new(&f.model, &CpuBackend, 10).unwrap();
+    let mut session = Session::new(&f.model, &CpuBackend::new(), 10).unwrap();
     let out = run(&f, &mut session, &PROMPT, &seeded(1, 100));
     assert_eq!(out.finish_reason, FinishReason::Length);
     // 6 prompt tokens leave room for 4 more in the cache, plus the one sampled last.
@@ -242,11 +242,11 @@ fn generation_stops_when_the_context_is_full() {
 #[test]
 fn prompts_that_cannot_run_are_rejected() {
     let f = load();
-    let mut session = Session::new(&f.model, &CpuBackend, 6).unwrap();
+    let mut session = Session::new(&f.model, &CpuBackend::new(), 6).unwrap();
     let go = |session: &mut Session<CpuBackend>, prompt: &[u32]| {
         generate(
             &f.model,
-            &CpuBackend,
+            &CpuBackend::new(),
             f.tokenizer.clone(),
             session,
             prompt,

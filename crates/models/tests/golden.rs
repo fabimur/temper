@@ -29,7 +29,7 @@ struct Golden {
 
 fn load(name: &str) -> Golden {
     let file = GgufFile::open(fixture(&format!("{name}.gguf"))).unwrap();
-    let model = Llama::load(&CpuBackend, &file).unwrap();
+    let model = Llama::load(&CpuBackend::new(), &file).unwrap();
     let reference = SafeTensors::open(fixture(&format!("{name}.safetensors"))).unwrap();
     let ids = reference.tensor("input_ids").unwrap().to_i64().unwrap();
     Golden {
@@ -50,10 +50,10 @@ fn check(golden: &Golden, name: &str, got: &[f32]) {
 
 fn matches_transformers(name: &str) {
     let golden = load(name);
-    let mut cache = golden.model.new_cache(&CpuBackend, golden.tokens.len()).unwrap();
+    let mut cache = golden.model.new_cache(&CpuBackend::new(), golden.tokens.len()).unwrap();
     let trace = golden
         .model
-        .forward_traced(&CpuBackend, &golden.tokens, &mut cache)
+        .forward_traced(&CpuBackend::new(), &golden.tokens, &mut cache)
         .unwrap();
 
     assert_eq!(trace.hidden.len(), golden.model.config().n_layers + 1);
@@ -85,8 +85,11 @@ fn last_logits(golden: &Golden) -> Vec<f32> {
 fn forward_returns_the_logits_of_the_last_token() {
     for name in ["tiny-llama", "tiny-qwen2"] {
         let golden = load(name);
-        let mut cache = golden.model.new_cache(&CpuBackend, 32).unwrap();
-        let logits = golden.model.forward(&CpuBackend, &golden.tokens, &mut cache).unwrap();
+        let mut cache = golden.model.new_cache(&CpuBackend::new(), 32).unwrap();
+        let logits = golden
+            .model
+            .forward(&CpuBackend::new(), &golden.tokens, &mut cache)
+            .unwrap();
         assert_eq!(cache.len(), golden.tokens.len());
         assert!(max_rel_diff(&logits, &last_logits(&golden)) < TOLERANCE, "{name}");
     }
@@ -99,17 +102,17 @@ fn decoding_through_the_cache_matches_a_single_pass() {
         let want = last_logits(&golden);
 
         // One token at a time.
-        let mut cache = golden.model.new_cache(&CpuBackend, 32).unwrap();
+        let mut cache = golden.model.new_cache(&CpuBackend::new(), 32).unwrap();
         let mut logits = Vec::new();
         for token in &golden.tokens {
-            logits = golden.model.forward(&CpuBackend, &[*token], &mut cache).unwrap();
+            logits = golden.model.forward(&CpuBackend::new(), &[*token], &mut cache).unwrap();
         }
         assert!(max_rel_diff(&logits, &want) < TOLERANCE, "{name}: token by token");
 
         // A prompt, then the rest in uneven pieces.
-        let mut cache = golden.model.new_cache(&CpuBackend, 32).unwrap();
+        let mut cache = golden.model.new_cache(&CpuBackend::new(), 32).unwrap();
         for piece in [&golden.tokens[..5], &golden.tokens[5..6], &golden.tokens[6..]] {
-            logits = golden.model.forward(&CpuBackend, piece, &mut cache).unwrap();
+            logits = golden.model.forward(&CpuBackend::new(), piece, &mut cache).unwrap();
         }
         assert!(max_rel_diff(&logits, &want) < TOLERANCE, "{name}: in pieces");
     }
@@ -119,18 +122,21 @@ fn decoding_through_the_cache_matches_a_single_pass() {
 fn truncating_the_cache_rewinds_the_sequence() {
     let golden = load("tiny-llama");
     let want = last_logits(&golden);
-    let mut cache = golden.model.new_cache(&CpuBackend, 32).unwrap();
+    let mut cache = golden.model.new_cache(&CpuBackend::new(), 32).unwrap();
 
     // Decode the real prefix, wander off with other tokens, then come back.
     golden
         .model
-        .forward(&CpuBackend, &golden.tokens[..8], &mut cache)
+        .forward(&CpuBackend::new(), &golden.tokens[..8], &mut cache)
         .unwrap();
-    golden.model.forward(&CpuBackend, &[1, 2, 3, 4, 5], &mut cache).unwrap();
+    golden
+        .model
+        .forward(&CpuBackend::new(), &[1, 2, 3, 4, 5], &mut cache)
+        .unwrap();
     cache.truncate(8);
     let logits = golden
         .model
-        .forward(&CpuBackend, &golden.tokens[8..], &mut cache)
+        .forward(&CpuBackend::new(), &golden.tokens[8..], &mut cache)
         .unwrap();
     assert!(max_rel_diff(&logits, &want) < TOLERANCE);
 }
@@ -138,10 +144,10 @@ fn truncating_the_cache_rewinds_the_sequence() {
 #[test]
 fn a_full_cache_is_an_error_not_a_panic() {
     let golden = load("tiny-llama");
-    let mut cache = golden.model.new_cache(&CpuBackend, 8).unwrap();
+    let mut cache = golden.model.new_cache(&CpuBackend::new(), 8).unwrap();
     let err = golden
         .model
-        .forward(&CpuBackend, &golden.tokens, &mut cache)
+        .forward(&CpuBackend::new(), &golden.tokens, &mut cache)
         .unwrap_err();
     assert!(matches!(
         err,
@@ -153,9 +159,9 @@ fn a_full_cache_is_an_error_not_a_panic() {
     ));
     assert!(cache.is_empty());
     assert!(matches!(
-        golden.model.forward(&CpuBackend, &[], &mut cache),
+        golden.model.forward(&CpuBackend::new(), &[], &mut cache),
         Err(temper_models::ModelError::NoTokens)
     ));
     // Token ids come from outside; one past the vocabulary must not index out of bounds.
-    assert!(golden.model.forward(&CpuBackend, &[256], &mut cache).is_err());
+    assert!(golden.model.forward(&CpuBackend::new(), &[256], &mut cache).is_err());
 }
