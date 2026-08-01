@@ -12,17 +12,46 @@ the KV cache and the sampler are all written here.
 
 ## Status
 
-Work in progress. So far there is only the foundation:
+Work in progress. It can chat on the CPU with f16 and f32 models:
 
 - [x] GGUF v3 parser: metadata, tensor infos, mmap-backed tensor data
 - [x] `temper inspect`
 - [x] Golden fixtures generated from Hugging Face `transformers`
-- [ ] CPU forward pass
+- [x] CPU reference backend, matching `transformers` to 1e-4 after every layer
+- [x] Tokenizer, chat templates, sampler, streaming output
+- [x] `temper run`
 - [ ] Metal backend
 - [ ] Q8_0 / Q4_0 quantization
 - [ ] OpenAI-compatible server
 
 ## Usage
+
+Chat with a model. It needs the GGUF file (f16 or f32 for now) and the model's
+`tokenizer.json` next to it:
+
+```bash
+cargo run --release -- run path/to/model.gguf
+```
+
+```text
+qwen2.5-0.5b-instruct on cpu: 24 layers, context 8192 tokens, loaded in 0.45s
+/clear starts a new conversation, /exit or ctrl-d quits
+
+>>> My name is Fabian. Reply with a short greeting.
+Hello! How can I assist you today?
+[prompt 41 tokens (0 cached) at 157.5 tok/s, generated 9 at 49.4 tok/s, stop]
+>>> What is my name?
+Your name is Fabian.
+[prompt 65 tokens (50 cached) at 160.1 tok/s, generated 6 at 48.8 tok/s, stop]
+```
+
+`-p "..."` answers one message and exits. Sampling is controlled with `--temperature`,
+`--top-k`, `--top-p`, `--min-p`, `--repeat-penalty` and `--seed`; see `temper run --help`.
+
+The CPU backend is the reference the GPU kernels will be tested against. It is
+written to be obviously correct, not fast.
+
+Look inside a GGUF file:
 
 ```bash
 cargo run --release -- inspect path/to/model.gguf
@@ -58,6 +87,12 @@ Shapes are printed in GGUF order, innermost dimension first.
   untrusted input: every length, count and offset is checked against the file size
   before anything is read or allocated, and the tensor data is memory-mapped rather
   than copied.
+- `crates/core` — the `Backend` trait, tensor handles, the KV cache.
+- `crates/backend-cpu` — scalar f32 implementation of every op.
+- `crates/models` — the Llama decoder, written once against the `Backend` trait.
+  Handles the two RoPE layouts found in GGUF files (interleaved pairs for `llama`,
+  split halves for `qwen2`), grouped-query attention and tied embeddings.
+- `crates/engine` — sampler, streaming detokenizer, stop strings, generation loop.
 - `crates/cli` — the `temper` binary.
 - `tools/golden` — Python script that builds two tiny random models (one Llama, one
   Qwen2), writes them as GGUF and saves what `transformers` computes for a fixed
