@@ -1026,7 +1026,7 @@ checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
 
 [[package]]
 name = "temper-backend-cpu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "half",
@@ -1035,7 +1035,7 @@ dependencies = [
 
 [[package]]
 name = "temper-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1047,14 +1047,14 @@ dependencies = [
 
 [[package]]
 name = "temper-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "temper-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "temper-backend-cpu",
  "temper-core",
@@ -1065,7 +1065,7 @@ dependencies = [
 
 [[package]]
 name = "temper-loader"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "memmap2",
  "minijinja",
@@ -1079,7 +1079,7 @@ dependencies = [
 
 [[package]]
 name = "temper-models"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "temper-backend-cpu",
  "temper-core",
