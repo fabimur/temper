@@ -54,6 +54,11 @@ pub trait Backend {
     /// An activation tensor with the given contents.
     fn from_f32(&self, data: &[f32], rows: usize, cols: usize) -> Result<Tensor<Self::Storage>>;
 
+    /// A table of constants kept in full f32 precision whatever the activation type
+    /// is. The RoPE frequencies need this: in f16 the angle of a far away position
+    /// would be off by whole radians.
+    fn constant_f32(&self, data: &[f32], rows: usize, cols: usize) -> Result<Tensor<Self::Storage>>;
+
     /// Copies a tensor back to the host, waiting for pending work if there is any.
     fn to_f32(&self, x: &Tensor<Self::Storage>) -> Result<Vec<f32>>;
 
@@ -93,7 +98,7 @@ pub trait Backend {
     fn silu_mul(&self, gate: &Tensor<Self::Storage>, up: &Tensor<Self::Storage>) -> Result<Tensor<Self::Storage>>;
 
     /// Rotary position embedding. `x` is `[n, heads * head_dim]`, row `t` is at
-    /// position `pos + t`, and `freqs` is `[1, head_dim / 2]`.
+    /// position `pos + t`, and `freqs` is a `[1, head_dim / 2]` constant.
     fn rope(
         &self,
         x: &Tensor<Self::Storage>,

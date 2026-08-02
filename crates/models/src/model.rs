@@ -87,7 +87,7 @@ impl<B: Backend> Llama<B> {
             true => None,
             false => Some(loader.matrix("output.weight", config.vocab_size, dim)?),
         };
-        let rope_freqs = backend.from_f32(&rope_frequencies(&config, file)?, 1, config.head_dim / 2)?;
+        let rope_freqs = backend.constant_f32(&rope_frequencies(&config, file)?, 1, config.head_dim / 2)?;
 
         Ok(Self {
             token_embd: loader.matrix("token_embd.weight", config.vocab_size, dim)?,

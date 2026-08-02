@@ -98,6 +98,10 @@ impl Backend for CpuBackend {
         Ok(tensor::owned(rows, cols, data.to_vec()))
     }
 
+    fn constant_f32(&self, data: &[f32], rows: usize, cols: usize) -> Result<CpuTensor> {
+        self.from_f32(data, rows, cols)
+    }
+
     fn to_f32(&self, x: &CpuTensor) -> Result<Vec<f32>> {
         Ok(x.storage.as_f32().to_vec())
     }
