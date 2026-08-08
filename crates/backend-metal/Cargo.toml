@@ -1,0 +1,27 @@
+[package]
+build = "build.rs"
+description = "Metal backend for temper: hand-written compute kernels for Apple Silicon"
+edition.workspace = true
+license.workspace = true
+name = "temper-backend-metal"
+repository.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = "0.3.1"
+half = "2"
+objc2 = "0.6.5"
+objc2-foundation = "0.3.2"
+objc2-metal = "0.3.2"
+temper-core = { path = "../core" }
+
+[dev-dependencies]
+half = "2"
+proptest = "1.12.0"
+temper-backend-cpu = { path = "../backend-cpu" }
+temper-loader = { path = "../loader" }
+temper-models = { path = "../models" }
+tempfile = "3"
