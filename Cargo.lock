@@ -1270,6 +1270,7 @@ dependencies = [
  "anyhow",
  "clap",
  "temper-backend-cpu",
+ "temper-backend-metal",
  "temper-core",
  "temper-engine",
  "temper-loader",

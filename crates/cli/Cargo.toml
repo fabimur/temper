@@ -20,3 +20,6 @@ temper-backend-cpu = { path = "../backend-cpu" }
 temper-core = { path = "../core" }
 temper-engine = { path = "../engine" }
 temper-loader = { path = "../loader" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+temper-backend-metal = { path = "../backend-metal" }

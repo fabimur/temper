@@ -13,10 +13,24 @@ use temper_engine::runtime::LoadedModel;
 use temper_engine::sampler::SamplerConfig;
 use temper_loader::chat::Message;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum BackendKind {
+    /// Reference implementation, runs anywhere
+    Cpu,
+    /// The GPU, on Apple Silicon
+    Metal,
+}
+
+const DEFAULT_BACKEND: &str = if cfg!(target_os = "macos") { "metal" } else { "cpu" };
+
 #[derive(clap::Args)]
 pub struct Args {
     /// Path to a .gguf model
     model: PathBuf,
+
+    /// What runs the model
+    #[arg(short, long, value_enum, default_value = DEFAULT_BACKEND)]
+    backend: BackendKind,
 
     /// tokenizer.json to use [default: the one next to the model]
     #[arg(long)]
@@ -82,7 +96,21 @@ impl Args {
 }
 
 pub fn run(args: &Args) -> Result<()> {
-    chat(&CpuBackend::new(), args)
+    match args.backend {
+        BackendKind::Cpu => chat(&CpuBackend::new(), args),
+        BackendKind::Metal => run_on_metal(args),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn run_on_metal(args: &Args) -> Result<()> {
+    let backend = temper_backend_metal::MetalBackend::new().context("could not start the Metal backend")?;
+    chat(&backend, args)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_on_metal(_: &Args) -> Result<()> {
+    bail!("the Metal backend only exists on macOS, use --backend cpu")
 }
 
 fn chat<B: Backend>(backend: &B, args: &Args) -> Result<()> {
