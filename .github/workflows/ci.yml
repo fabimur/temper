@@ -36,6 +36,23 @@ jobs:
       - name: Tests
         run: cargo test --workspace
 
+  macos:
+    name: test on macOS (Metal)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry and build
+        uses: Swatinem/rust-cache@v2
+
+      # The Metal tests skip themselves when the runner has no GPU, and build.rs
+      # falls back to compiling the kernels at startup without the Metal toolchain.
+      - name: Tests
+        run: cargo test --workspace
+
   lint:
     name: toml + typos + python + secrets
     runs-on: ubuntu-latest
