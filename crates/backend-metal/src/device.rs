@@ -119,6 +119,17 @@ impl Pipeline {
     }
 }
 
+impl Pipeline {
+    /// A threadgroup that is exactly one SIMD group.
+    pub fn simd_group(&self) -> MTLSize {
+        MTLSize {
+            width: self.width,
+            height: 1,
+            depth: 1,
+        }
+    }
+}
+
 pub(crate) struct Context {
     pub device: Device,
     pub queue: Queue,

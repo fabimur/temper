@@ -1,9 +1,10 @@
 //! `Backend` on top of the kernels: shape checks, buffers and command encoding.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
+use std::time::Duration;
 
 use half::f16;
 use objc2::rc::autoreleasepool;
@@ -66,7 +67,11 @@ pub struct MetalBackend {
     step: RefCell<Step>,
     mappings: RefCell<Vec<Mapping>>,
     page_size: usize,
+    gpu_time: Cell<f64>,
 }
+
+/// Outputs one SIMD group of the matmul kernel computes. Has to match the shader.
+const MATMUL_ROWS: usize = 4;
 
 type Bound<'a> = (&'a ProtocolObject<dyn MTLBuffer>, usize);
 
@@ -131,6 +136,7 @@ impl MetalBackend {
                 step: RefCell::default(),
                 mappings: RefCell::default(),
                 page_size,
+                gpu_time: Cell::new(0.0),
             })
         })
     }
@@ -144,6 +150,12 @@ impl MetalBackend {
     /// Stops growing once the pool is warm.
     pub fn buffers_allocated(&self) -> usize {
         self.pool.created()
+    }
+
+    /// Time the GPU spent executing the command buffers that were waited for, which
+    /// is every forward pass. What is left of the wall clock is encoding and waiting.
+    pub fn gpu_time(&self) -> Duration {
+        Duration::from_secs_f64(self.gpu_time.get().max(0.0))
     }
 
     /// How many model files are wrapped as a device buffer without a copy.
@@ -161,6 +173,8 @@ impl MetalBackend {
         // The queue runs command buffers in order, so the last one finishing means
         // all of them have.
         command_buffer.waitUntilCompleted();
+        self.gpu_time
+            .set(self.gpu_time.get() + command_buffer.GPUEndTime() - command_buffer.GPUStartTime());
         match command_buffer.error() {
             Some(err) => Err(Error::Backend(format!(
                 "the GPU rejected a command buffer: {}",
@@ -213,8 +227,26 @@ impl MetalBackend {
         Ok(buffer)
     }
 
-    /// Encodes one kernel invocation. `buffers` are bound in order, then `params`.
+    /// Encodes one kernel invocation with one thread per grid point. `buffers` are
+    /// bound in order, then `params`.
     fn run(&self, kernel: Kernel, buffers: &[Bound<'_>], params: &[u32], grid: [usize; 3]) -> Result<()> {
+        self.encode(kernel, buffers, params, grid, false)
+    }
+
+    /// Like `run`, but every grid point gets a whole SIMD group whose lanes share
+    /// the work, for the kernels that reduce over a row.
+    fn run_groups(&self, kernel: Kernel, buffers: &[Bound<'_>], params: &[u32], grid: [usize; 3]) -> Result<()> {
+        self.encode(kernel, buffers, params, grid, true)
+    }
+
+    fn encode(
+        &self,
+        kernel: Kernel,
+        buffers: &[Bound<'_>],
+        params: &[u32],
+        grid: [usize; 3],
+        simd_groups: bool,
+    ) -> Result<()> {
         if grid.contains(&0) {
             return Ok(());
         }
@@ -256,7 +288,11 @@ impl MetalBackend {
                 height: grid[1],
                 depth: grid[2],
             };
-            encoder.dispatchThreads_threadsPerThreadgroup(size, pipeline.group(grid));
+            if simd_groups {
+                encoder.dispatchThreadgroups_threadsPerThreadgroup(size, pipeline.simd_group());
+            } else {
+                encoder.dispatchThreads_threadsPerThreadgroup(size, pipeline.group(grid));
+            }
 
             if !step.open {
                 submit(&mut step);
@@ -509,7 +545,7 @@ impl Backend for MetalBackend {
         row_vector("rms_norm", "weight", weight, x.cols)?;
         let out = self.temporary(x.rows, x.cols)?;
         let params = [index("rms_norm", x.cols)?, eps.to_bits()];
-        self.run(
+        self.run_groups(
             Kernel::RmsNorm,
             &[bind(x), bind(weight), bind(&out)],
             &params,
@@ -661,7 +697,7 @@ impl Backend for MetalBackend {
             &p,
             [total, n_heads, q.rows],
         )?;
-        self.run(Kernel::AttnSoftmax, &[scores_bound], &p, [n_heads, q.rows, 1])?;
+        self.run_groups(Kernel::AttnSoftmax, &[scores_bound], &p, [n_heads, q.rows, 1])?;
         self.run(
             Kernel::AttnOut,
             &[scores_bound, bind(v_cache), bind(&out)],
@@ -716,11 +752,11 @@ impl MetalBackend {
         let params = [index(op, w.cols)?, index(op, w.rows)?, u32::from(bias.is_some())];
         // Every slot the kernel declares needs a buffer, used or not.
         let bias = bind(bias.unwrap_or(x));
-        self.run(
+        self.run_groups(
             Kernel::Matmul,
             &[bind(x), bind(w), bias, bind(&out)],
             &params,
-            [w.rows, x.rows, 1],
+            [w.rows.div_ceil(MATMUL_ROWS), x.rows, 1],
         )?;
         Ok(out)
     }

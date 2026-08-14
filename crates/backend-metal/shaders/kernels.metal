@@ -29,21 +29,26 @@ struct NormParams {
     float eps;
 };
 
-// grid: (row)
+// One SIMD group per row. Each lane takes every lanes-th element, so the lanes
+// together read the row front to back, and simd_sum adds up what they found.
+// groups: (row)
 kernel void rms_norm(const device half* x [[buffer(0)]],
                      const device half* weight [[buffer(1)]],
                      device half* out [[buffer(2)]],
                      constant NormParams& p [[buffer(3)]],
-                     uint gid [[thread_position_in_grid]]) {
-    const device half* row = x + (ulong)gid * p.cols;
+                     uint group [[threadgroup_position_in_grid]],
+                     ushort lane [[thread_index_in_simdgroup]],
+                     ushort lanes [[threads_per_simdgroup]]) {
+    const device half* row = x + (ulong)group * p.cols;
     float sum = 0.0f;
-    for (uint i = 0; i < p.cols; i++) {
+    for (uint i = lane; i < p.cols; i += lanes) {
         float v = row[i];
         sum += v * v;
     }
+    sum = simd_sum(sum);
     float scale = rsqrt(sum / float(p.cols) + p.eps);
-    device half* dst = out + (ulong)gid * p.cols;
-    for (uint i = 0; i < p.cols; i++) {
+    device half* dst = out + (ulong)group * p.cols;
+    for (uint i = lane; i < p.cols; i += lanes) {
         dst[i] = half(float(row[i]) * scale * float(weight[i]));
     }
 }
@@ -57,28 +62,52 @@ struct MatmulParams {
 };
 
 // out[n, o] = x[n, :] . w[o, :] (+ bias[o])
-// grid: (output column, row)
+//
+// One SIMD group computes MATMUL_ROWS consecutive outputs for one input row. The
+// lanes split the dot products between them, four elements at a time, so that
+// together they read each weight row front to back: that is the access pattern
+// the memory system is fast at. A thread per output would instead have every
+// lane walking a row of its own.
+// groups: (output column / MATMUL_ROWS, row)
+#define MATMUL_ROWS 4
+
 kernel void matmul(const device half* x [[buffer(0)]],
                    const device half* w [[buffer(1)]],
                    const device half* bias [[buffer(2)]],
                    device half* out [[buffer(3)]],
                    constant MatmulParams& p [[buffer(4)]],
-                   uint2 gid [[thread_position_in_grid]]) {
-    const device half* xr = x + (ulong)gid.y * p.in_dim;
-    const device half* wr = w + (ulong)gid.x * p.in_dim;
-    float4 acc = float4(0.0f);
-    uint i = 0;
-    for (; i + 4 <= p.in_dim; i += 4) {
-        acc += float4(xr[i], xr[i + 1], xr[i + 2], xr[i + 3]) * float4(wr[i], wr[i + 1], wr[i + 2], wr[i + 3]);
+                   uint2 group [[threadgroup_position_in_grid]],
+                   ushort lane [[thread_index_in_simdgroup]],
+                   ushort lanes [[threads_per_simdgroup]]) {
+    const device half* xr = x + (ulong)group.y * p.in_dim;
+    uint whole = p.in_dim & ~3u;
+    uint stride = 4 * lanes;
+    for (uint r = 0; r < MATMUL_ROWS; r++) {
+        uint o = group.x * MATMUL_ROWS + r;
+        if (o >= p.out_dim) {
+            break;
+        }
+        const device half* wr = w + (ulong)o * p.in_dim;
+        float4 acc = float4(0.0f);
+        for (uint i = 4 * lane; i < whole; i += stride) {
+            float4 a = float4(*(const device packed_half4*)(xr + i));
+            float4 b = float4(*(const device packed_half4*)(wr + i));
+            acc += a * b;
+        }
+        float sum = acc.x + acc.y + acc.z + acc.w;
+        // The up to three elements that did not fill a group of four.
+        uint rest = whole + lane;
+        if (rest < p.in_dim) {
+            sum += float(xr[rest]) * float(wr[rest]);
+        }
+        sum = simd_sum(sum);
+        if (lane == 0) {
+            if (p.has_bias != 0) {
+                sum += float(bias[o]);
+            }
+            out[(ulong)group.y * p.out_dim + o] = half(sum);
+        }
     }
-    float sum = acc.x + acc.y + acc.z + acc.w;
-    for (; i < p.in_dim; i++) {
-        sum += float(xr[i]) * float(wr[i]);
-    }
-    if (p.has_bias != 0) {
-        sum += float(bias[gid.x]);
-    }
-    out[(ulong)gid.y * p.out_dim + gid.x] = half(sum);
 }
 
 // ---------------------------------------------------------------- element-wise
@@ -176,24 +205,28 @@ kernel void attn_scores(const device half* q [[buffer(0)]],
     scores[((ulong)gid.z * p.n_heads + gid.y) * p.total + gid.x] = sum * p.scale;
 }
 
-// grid: (head, row)
+// groups: (head, row), one SIMD group each
 kernel void attn_softmax(device float* scores [[buffer(0)]],
                          constant AttnParams& p [[buffer(1)]],
-                         uint2 gid [[thread_position_in_grid]]) {
-    device float* s = scores + ((ulong)gid.y * p.n_heads + gid.x) * p.total;
-    uint n = p.pos + gid.y + 1;
-    float top = s[0];
-    for (uint t = 1; t < n; t++) {
+                         uint2 group [[threadgroup_position_in_grid]],
+                         ushort lane [[thread_index_in_simdgroup]],
+                         ushort lanes [[threads_per_simdgroup]]) {
+    device float* s = scores + ((ulong)group.y * p.n_heads + group.x) * p.total;
+    uint n = p.pos + group.y + 1;
+    // Lanes past the end have nothing; -FLT_MAX leaves the maximum alone.
+    float top = -FLT_MAX;
+    for (uint t = lane; t < n; t += lanes) {
         top = max(top, s[t]);
     }
+    top = simd_max(top);
     float sum = 0.0f;
-    for (uint t = 0; t < n; t++) {
+    for (uint t = lane; t < n; t += lanes) {
         float e = exp(s[t] - top);
         s[t] = e;
         sum += e;
     }
-    float inv = 1.0f / sum;
-    for (uint t = 0; t < n; t++) {
+    float inv = 1.0f / simd_sum(sum);
+    for (uint t = lane; t < n; t += lanes) {
         s[t] *= inv;
     }
 }
