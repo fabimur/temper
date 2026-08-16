@@ -59,6 +59,7 @@ struct MatmulParams {
     uint in_dim;
     uint out_dim;
     uint has_bias;
+    uint rows; // only matmul_tiles looks at this
 };
 
 // out[n, o] = x[n, :] . w[o, :] (+ bias[o])
@@ -108,6 +109,78 @@ kernel void matmul(const device half* x [[buffer(0)]],
             out[(ulong)group.y * p.out_dim + o] = half(sum);
         }
     }
+}
+
+// The same product for a block of 8 rows by 8 outputs at a time, with the matrix
+// operations of a SIMD group: out[n0.., o0..] = sum over i of X[n0.., i..] * Wt[i.., o0..].
+// Much faster than the kernel above when there are many rows (a prompt), because
+// every weight that is loaded is used for eight rows.
+// Needs in_dim and out_dim to be multiples of 8. Rows that do not fill a block go
+// through the kernel above.
+// One SIMD group takes 4 blocks of rows for one block of outputs, so each
+// block of weights it loads is used 4 times.
+// groups: (output column / 8, row / 32)
+kernel void matmul_tiles(const device half* x [[buffer(0)]],
+                         const device half* w [[buffer(1)]],
+                         device half* out [[buffer(2)]],
+                         constant MatmulParams& p [[buffer(3)]],
+                         uint2 group [[threadgroup_position_in_grid]]) {
+    ulong o0 = 8 * group.x;
+    // When the rows run out before the group does, the spare blocks redo the
+    // last one. Writing the same values twice is harmless and keeps the loop
+    // free of branches.
+    ulong last_block = p.rows - 8;
+    ulong n0 = min((ulong)(32 * group.y + 0), last_block);
+    ulong n1 = min((ulong)(32 * group.y + 8), last_block);
+    ulong n2 = min((ulong)(32 * group.y + 16), last_block);
+    ulong n3 = min((ulong)(32 * group.y + 24), last_block);
+    simdgroup_half8x8 b;
+    simdgroup_half8x8 a0;
+    simdgroup_float8x8 acc0 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+    simdgroup_half8x8 a1;
+    simdgroup_float8x8 acc1 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+    simdgroup_half8x8 a2;
+    simdgroup_float8x8 acc2 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+    simdgroup_half8x8 a3;
+    simdgroup_float8x8 acc3 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+    uint last = p.in_dim - 8;
+    for (uint i = 0; i < last; i += 8) {
+        // The weight is [out, in]; loading it transposed gives the [in, out] block.
+        simdgroup_load(b, w, p.in_dim, ulong2(i, o0), true);
+        simdgroup_load(a0, x, p.in_dim, ulong2(i, n0));
+        simdgroup_multiply_accumulate(acc0, a0, b, acc0);
+        simdgroup_load(a1, x, p.in_dim, ulong2(i, n1));
+        simdgroup_multiply_accumulate(acc1, a1, b, acc1);
+        simdgroup_load(a2, x, p.in_dim, ulong2(i, n2));
+        simdgroup_multiply_accumulate(acc2, a2, b, acc2);
+        simdgroup_load(a3, x, p.in_dim, ulong2(i, n3));
+        simdgroup_multiply_accumulate(acc3, a3, b, acc3);
+    }
+    // The last step rounds the float sums to half on the way out.
+    simdgroup_half8x8 result;
+    simdgroup_load(b, w, p.in_dim, ulong2(last, o0), true);
+    simdgroup_load(a0, x, p.in_dim, ulong2(last, n0));
+    simdgroup_multiply_accumulate(result, a0, b, acc0);
+    simdgroup_store(result, out, p.out_dim, ulong2(o0, n0));
+    simdgroup_load(a1, x, p.in_dim, ulong2(last, n1));
+    simdgroup_multiply_accumulate(result, a1, b, acc1);
+    simdgroup_store(result, out, p.out_dim, ulong2(o0, n1));
+    simdgroup_load(a2, x, p.in_dim, ulong2(last, n2));
+    simdgroup_multiply_accumulate(result, a2, b, acc2);
+    simdgroup_store(result, out, p.out_dim, ulong2(o0, n2));
+    simdgroup_load(a3, x, p.in_dim, ulong2(last, n3));
+    simdgroup_multiply_accumulate(result, a3, b, acc3);
+    simdgroup_store(result, out, p.out_dim, ulong2(o0, n3));
+}
+
+// out[n, o] += bias[o], for the rows matmul_tiles produced.
+// grid: (output column, row)
+kernel void add_bias(const device half* bias [[buffer(0)]],
+                     device half* out [[buffer(1)]],
+                     constant MatmulParams& p [[buffer(2)]],
+                     uint2 gid [[thread_position_in_grid]]) {
+    ulong at = (ulong)gid.y * p.out_dim + gid.x;
+    out[at] = half(float(out[at]) + float(bias[gid.x]));
 }
 
 // ---------------------------------------------------------------- element-wise

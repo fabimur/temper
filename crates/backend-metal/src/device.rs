@@ -54,6 +54,8 @@ pub(crate) enum Kernel {
     Embed,
     RmsNorm,
     Matmul,
+    MatmulTiles,
+    AddBias,
     Add,
     SiluMul,
     Copy,
@@ -64,10 +66,12 @@ pub(crate) enum Kernel {
 }
 
 impl Kernel {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 12] = [
         Self::Embed,
         Self::RmsNorm,
         Self::Matmul,
+        Self::MatmulTiles,
+        Self::AddBias,
         Self::Add,
         Self::SiluMul,
         Self::Copy,
@@ -82,6 +86,8 @@ impl Kernel {
             Self::Embed => "embed",
             Self::RmsNorm => "rms_norm",
             Self::Matmul => "matmul",
+            Self::MatmulTiles => "matmul_tiles",
+            Self::AddBias => "add_bias",
             Self::Add => "add",
             Self::SiluMul => "silu_mul",
             Self::Copy => "copy",

@@ -72,6 +72,10 @@ pub struct MetalBackend {
 
 /// Outputs one SIMD group of the matmul kernel computes. Has to match the shader.
 const MATMUL_ROWS: usize = 4;
+/// Side of the blocks the tiled matmul kernel works on.
+const TILE: usize = 8;
+/// Blocks of rows one SIMD group of the tiled kernel takes. Has to match the shader.
+const TILE_BLOCKS: usize = 4;
 
 type Bound<'a> = (&'a ProtocolObject<dyn MTLBuffer>, usize);
 
@@ -749,15 +753,37 @@ impl MetalBackend {
             expect(op, bias, DType::F16)?;
         }
         let out = self.temporary(x.rows, w.rows)?;
-        let params = [index(op, w.cols)?, index(op, w.rows)?, u32::from(bias.is_some())];
-        // Every slot the kernel declares needs a buffer, used or not.
-        let bias = bind(bias.unwrap_or(x));
-        self.run_groups(
-            Kernel::Matmul,
-            &[bind(x), bind(w), bias, bind(&out)],
-            &params,
-            [w.rows.div_ceil(MATMUL_ROWS), x.rows, 1],
-        )?;
+        let params = [
+            index(op, w.cols)?,
+            index(op, w.rows)?,
+            u32::from(bias.is_some()),
+            index(op, x.rows / TILE * TILE)?,
+        ];
+
+        // Whole blocks of eight rows go through the tiled kernel, when the weight
+        // has a shape it can handle. A single row never does.
+        let tiled = if w.cols.is_multiple_of(TILE) && w.rows.is_multiple_of(TILE) {
+            x.rows / TILE * TILE
+        } else {
+            0
+        };
+        if tiled > 0 {
+            let groups = [w.rows / TILE, tiled.div_ceil(TILE * TILE_BLOCKS), 1];
+            self.run_groups(Kernel::MatmulTiles, &[bind(x), bind(w), bind(&out)], &params, groups)?;
+            if let Some(bias) = bias {
+                self.run(Kernel::AddBias, &[bind(bias), bind(&out)], &params, [w.rows, tiled, 1])?;
+            }
+        }
+        if tiled < x.rows {
+            let (x_buffer, x_offset) = bind(x);
+            let (out_buffer, out_offset) = bind(&out);
+            let x_rest = (x_buffer, x_offset + tiled * x.cols * 2);
+            let out_rest = (out_buffer, out_offset + tiled * w.rows * 2);
+            // Every slot the kernel declares needs a buffer, used or not.
+            let bias = bind(bias.unwrap_or(x));
+            let groups = [w.rows.div_ceil(MATMUL_ROWS), x.rows - tiled, 1];
+            self.run_groups(Kernel::Matmul, &[x_rest, bind(w), bias, out_rest], &params, groups)?;
+        }
         Ok(out)
     }
 
