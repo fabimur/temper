@@ -61,6 +61,10 @@ pub struct GenerateParams {
     /// Generation ends when the output contains any of these. The stop string itself
     /// is not part of the output.
     pub stop: Vec<String>,
+    /// Prompts longer than this are fed to the model in pieces. Attention scores
+    /// take rows x heads x context of memory, which for a whole 4k prompt at once
+    /// is gigabytes; in pieces it stays small and the result is the same.
+    pub prefill_chunk: usize,
 }
 
 impl Default for GenerateParams {
@@ -69,6 +73,7 @@ impl Default for GenerateParams {
             max_tokens: 512,
             sampler: SamplerConfig::default(),
             stop: Vec::new(),
+            prefill_chunk: 512,
         }
     }
 }
@@ -139,8 +144,11 @@ pub fn generate<B: Backend, D: Detokenize>(
     session.tokens.truncate(cached);
 
     let started = Instant::now();
-    let mut logits = model.forward(backend, &prompt[cached..], &mut session.cache)?;
-    session.tokens.extend_from_slice(&prompt[cached..]);
+    let mut logits = Vec::new();
+    for chunk in prompt[cached..].chunks(params.prefill_chunk.max(1)) {
+        logits = model.forward(backend, chunk, &mut session.cache)?;
+        session.tokens.extend_from_slice(chunk);
+    }
     let prefill = started.elapsed();
 
     let mut sampler = Sampler::new(params.sampler.clone());

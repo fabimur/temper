@@ -46,6 +46,7 @@ fn seeded(seed: u64, max_tokens: usize) -> GenerateParams {
         max_tokens,
         sampler,
         stop: Vec::new(),
+        ..GenerateParams::default()
     }
 }
 
@@ -96,6 +97,7 @@ fn the_seed_decides_the_output() {
         max_tokens: 24,
         sampler: SamplerConfig::greedy(),
         stop: Vec::new(),
+        ..GenerateParams::default()
     };
     let a = run(
         &f,
@@ -200,6 +202,7 @@ fn a_session_reuses_the_shared_prefix() {
         max_tokens: 8,
         sampler: SamplerConfig::greedy(),
         stop: Vec::new(),
+        ..GenerateParams::default()
     };
     let longer: Vec<u32> = PROMPT.iter().copied().chain([32, 87, 104, 121]).collect();
     let fresh = run(
@@ -274,4 +277,23 @@ fn kv_capacity_follows_the_budget() {
     // Never more than the model was trained for.
     assert_eq!(kv_capacity(config, u64::MAX, DType::F32), config.context_length);
     assert_eq!(kv_capacity(config, 0, DType::F32), 0);
+}
+
+#[test]
+fn a_prompt_fed_in_pieces_gives_the_same_output() {
+    let f = load();
+    let prompt: Vec<u32> = (0..23).map(|i| (i * 11 + 3) % 256).collect();
+    let run_with = |prefill_chunk| {
+        let params = GenerateParams {
+            prefill_chunk,
+            ..seeded(9, 12)
+        };
+        let mut session = Session::new(&f.model, &CpuBackend::new(), 64).unwrap();
+        let out = run(&f, &mut session, &prompt, &params);
+        (out.text, session.tokens().to_vec())
+    };
+    let whole = run_with(512);
+    for chunk in [1, 5, 23, 0] {
+        assert_eq!(run_with(chunk), whole, "chunks of {chunk}");
+    }
 }

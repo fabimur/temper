@@ -91,6 +91,7 @@ impl Args {
                 ..SamplerConfig::default()
             },
             stop: Vec::new(),
+            ..GenerateParams::default()
         }
     }
 }
