@@ -304,8 +304,36 @@ kernel void attn_softmax(device float* scores [[buffer(0)]],
     }
 }
 
-// grid: (element of the head, head, row)
+// One SIMD group per output element, the lanes sharing the sum over positions.
+// For decoding: a single row over a long context is one long sum per element.
+// groups: (element of the head, head, row)
 kernel void attn_out(const device float* scores [[buffer(0)]],
+                     const device half* v [[buffer(1)]],
+                     device half* out [[buffer(2)]],
+                     constant AttnParams& p [[buffer(3)]],
+                     uint3 group [[threadgroup_position_in_grid]],
+                     ushort lane [[thread_index_in_simdgroup]],
+                     ushort lanes [[threads_per_simdgroup]]) {
+    uint kv_head = group.y / (p.n_heads / p.n_kv_heads);
+    const device float* s = scores + ((ulong)group.z * p.n_heads + group.y) * p.total;
+    const device half* vc = v + (ulong)kv_head * p.head_dim + group.x;
+    ulong stride = (ulong)p.n_kv_heads * p.head_dim;
+    uint n = p.pos + group.z + 1;
+    float sum = 0.0f;
+    for (uint t = lane; t < n; t += lanes) {
+        sum += s[t] * float(vc[t * stride]);
+    }
+    sum = simd_sum(sum);
+    if (lane == 0) {
+        out[((ulong)group.z * p.n_heads + group.y) * p.head_dim + group.x] = half(sum);
+    }
+}
+
+// The same sum with one thread per output element. With many query rows there
+// are enough elements to fill the GPU without splitting each sum, and this is
+// several times faster than attn_out there.
+// grid: (element of the head, head, row)
+kernel void attn_out_rows(const device float* scores [[buffer(0)]],
                      const device half* v [[buffer(1)]],
                      device half* out [[buffer(2)]],
                      constant AttnParams& p [[buffer(3)]],

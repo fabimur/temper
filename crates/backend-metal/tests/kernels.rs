@@ -154,7 +154,7 @@ fn layout() -> impl Strategy<Value = RopeLayout> {
 
 fn attention_case() -> impl Strategy<Value = AttentionCase> {
     // (kv heads, query heads per kv head, half the head size, past rows, new rows, spare capacity)
-    (1usize..4, 1usize..4, 1usize..9, 0usize..12, 1usize..7, 0usize..3).prop_flat_map(
+    (1usize..4, 1usize..4, 1usize..9, 0usize..12, 1usize..13, 0usize..3).prop_flat_map(
         |(n_kv_heads, group, half, past, new, spare)| {
             let head_dim = 2 * half;
             let n_heads = n_kv_heads * group;

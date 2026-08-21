@@ -702,12 +702,15 @@ impl Backend for MetalBackend {
             [total, n_heads, q.rows],
         )?;
         self.run_groups(Kernel::AttnSoftmax, &[scores_bound], &p, [n_heads, q.rows, 1])?;
-        self.run(
-            Kernel::AttnOut,
-            &[scores_bound, bind(v_cache), bind(&out)],
-            &p,
-            [head_dim, n_heads, q.rows],
-        )?;
+        // Splitting each sum over a SIMD group pays off for a few rows over a long
+        // context; a prompt has enough rows to keep the GPU busy with a thread each.
+        let out_buffers = [scores_bound, bind(v_cache), bind(&out)];
+        let out_grid = [head_dim, n_heads, q.rows];
+        if q.rows < TILE {
+            self.run_groups(Kernel::AttnOut, &out_buffers, &p, out_grid)?;
+        } else {
+            self.run(Kernel::AttnOutRows, &out_buffers, &p, out_grid)?;
+        }
         self.pool.give(scores);
         Ok(out)
     }

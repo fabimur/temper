@@ -63,10 +63,11 @@ pub(crate) enum Kernel {
     AttnScores,
     AttnSoftmax,
     AttnOut,
+    AttnOutRows,
 }
 
 impl Kernel {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Embed,
         Self::RmsNorm,
         Self::Matmul,
@@ -79,6 +80,7 @@ impl Kernel {
         Self::AttnScores,
         Self::AttnSoftmax,
         Self::AttnOut,
+        Self::AttnOutRows,
     ];
 
     fn function(self) -> &'static str {
@@ -95,6 +97,7 @@ impl Kernel {
             Self::AttnScores => "attn_scores",
             Self::AttnSoftmax => "attn_softmax",
             Self::AttnOut => "attn_out",
+            Self::AttnOutRows => "attn_out_rows",
         }
     }
 }
