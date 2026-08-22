@@ -12,7 +12,7 @@ the KV cache and the sampler are all written here.
 
 ## Status
 
-Work in progress. It can chat on the CPU with f16 and f32 models:
+Work in progress. It can chat on the GPU or the CPU with f16 and f32 models:
 
 - [x] GGUF v3 parser: metadata, tensor infos, mmap-backed tensor data
 - [x] `temper inspect`
@@ -20,7 +20,8 @@ Work in progress. It can chat on the CPU with f16 and f32 models:
 - [x] CPU reference backend, matching `transformers` to 1e-4 after every layer
 - [x] Tokenizer, chat templates, sampler, streaming output
 - [x] `temper run`
-- [ ] Metal backend
+- [x] Metal backend: f16 kernels, one command buffer per token, pooled buffers,
+      weights used straight from the mapped file
 - [ ] Q8_0 / Q4_0 quantization
 - [ ] OpenAI-compatible server
 
@@ -45,11 +46,28 @@ Your name is Fabian.
 [prompt 65 tokens (50 cached) at 160.1 tok/s, generated 6 at 48.8 tok/s, stop]
 ```
 
+It runs on the GPU by default; `--backend cpu` selects the reference implementation.
 `-p "..."` answers one message and exits. Sampling is controlled with `--temperature`,
 `--top-k`, `--top-p`, `--min-p`, `--repeat-penalty` and `--seed`; see `temper run --help`.
 
-The CPU backend is the reference the GPU kernels will be tested against. It is
-written to be obviously correct, not fast.
+## Performance
+
+Qwen2.5-0.5B-Instruct in f16 on an Apple M6 with 32 GB, macOS 27.3. A 137 token
+prompt, 128 generated tokens, greedy sampling, median of five runs.
+
+| | prompt (tok/s) | generation (tok/s) |
+| --- | ---: | ---: |
+| temper, CPU | 169 | 48 |
+| temper, Metal | 1930 | 121 |
+| llama.cpp, Metal | 7671 | 138 |
+
+The llama.cpp numbers are `llama-bench -p 128 -n 128` on the same file. Generation
+is at 88% of llama.cpp; prompt processing is a quarter of it and is the next thing
+to work on. Quantized models and a larger model come with the next milestone, and
+a proper `temper bench` command later.
+
+The CPU backend is the reference the GPU kernels are tested against. It is written
+to be obviously correct, not fast.
 
 Look inside a GGUF file:
 
@@ -89,6 +107,9 @@ Shapes are printed in GGUF order, innermost dimension first.
   than copied.
 - `crates/core` — the `Backend` trait, tensor handles, the KV cache.
 - `crates/backend-cpu` — scalar f32 implementation of every op.
+- `crates/backend-metal` — the same ops as Metal compute kernels
+  (`shaders/kernels.metal`), compared against the CPU backend with property tests.
+  `cargo run --release -p temper-backend-metal --example kernels` times each kernel.
 - `crates/models` — the Llama decoder, written once against the `Backend` trait.
   Handles the two RoPE layouts found in GGUF files (interleaved pairs for `llama`,
   split halves for `qwen2`), grouped-query attention and tied embeddings.
