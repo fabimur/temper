@@ -2,7 +2,7 @@
 
 use temper_core::{Attention, Backend, DType, Error, MappedBytes, Result, RopeLayout};
 
-use crate::kernels::{act, attention, matmul, norm, rope};
+use crate::kernels::{act, attention, matmul, norm, quant, rope};
 use crate::tensor::{self, CpuStorage, CpuTensor};
 
 /// Threads beyond this stop helping: the matmuls are limited by memory bandwidth,
@@ -103,7 +103,14 @@ impl Backend for CpuBackend {
     }
 
     fn to_f32(&self, x: &CpuTensor) -> Result<Vec<f32>> {
-        Ok(x.storage.as_f32().to_vec())
+        match x.storage.quantized() {
+            Some(bytes) => {
+                let mut out = vec![0.0; x.len()];
+                quant::dequantize(x.dtype, bytes, &mut out);
+                Ok(out)
+            }
+            None => Ok(x.storage.floats("to_f32")?.to_vec()),
+        }
     }
 
     fn begin_step(&self) -> Result<()> {
@@ -115,29 +122,40 @@ impl Backend for CpuBackend {
     }
 
     fn embed(&self, table: &CpuTensor, ids: &[u32]) -> Result<CpuTensor> {
-        let weights = table.storage.as_f32();
-        let mut out = Vec::with_capacity(ids.len() * table.cols);
-        for &id in ids {
-            let id = id as usize;
-            if id >= table.rows {
-                return Err(Error::OutOfRange {
-                    op: "embed",
-                    index: id,
-                    limit: table.rows,
-                });
-            }
-            out.extend_from_slice(&weights[id * table.cols..(id + 1) * table.cols]);
+        if let Some(&id) = ids.iter().find(|&&id| id as usize >= table.rows) {
+            return Err(Error::OutOfRange {
+                op: "embed",
+                index: id as usize,
+                limit: table.rows,
+            });
         }
-        Ok(tensor::owned(ids.len(), table.cols, out))
+        let cols = table.cols;
+        let mut out = vec![0.0; ids.len() * cols];
+        match table.storage.quantized() {
+            Some(bytes) => {
+                let row_bytes = bytes.len() / table.rows.max(1);
+                for (&id, row) in ids.iter().zip(out.chunks_exact_mut(cols)) {
+                    let start = id as usize * row_bytes;
+                    quant::dequantize(table.dtype, &bytes[start..start + row_bytes], row);
+                }
+            }
+            None => {
+                let weights = table.storage.floats("embed")?;
+                for (&id, row) in ids.iter().zip(out.chunks_exact_mut(cols)) {
+                    row.copy_from_slice(&weights[id as usize * cols..(id as usize + 1) * cols]);
+                }
+            }
+        }
+        Ok(tensor::owned(ids.len(), cols, out))
     }
 
     fn rms_norm(&self, x: &CpuTensor, weight: &CpuTensor, eps: f32) -> Result<CpuTensor> {
         row_vector("rms_norm", "weight", weight, x.cols)?;
         let mut out = vec![0.0; x.len()];
-        let weight = weight.storage.as_f32();
+        let weight = weight.storage.floats("rms_norm")?;
         for (x_row, out_row) in x
             .storage
-            .as_f32()
+            .floats("rms_norm")?
             .chunks_exact(x.cols)
             .zip(out.chunks_exact_mut(x.cols))
         {
@@ -148,43 +166,22 @@ impl Backend for CpuBackend {
 
     fn matmul(&self, x: &CpuTensor, w: &CpuTensor) -> Result<CpuTensor> {
         check_matmul("matmul", x, w)?;
-        let mut out = vec![0.0; x.rows * w.rows];
-        matmul::matmul_parallel(
-            x.storage.as_f32(),
-            w.storage.as_f32(),
-            None,
-            w.cols,
-            w.rows,
-            &mut out,
-            self.threads,
-        );
-        Ok(tensor::owned(x.rows, w.rows, out))
+        self.linear("matmul", x, w, None)
     }
 
     fn matmul_add(&self, x: &CpuTensor, w: &CpuTensor, bias: &CpuTensor) -> Result<CpuTensor> {
         check_matmul("matmul_add", x, w)?;
         row_vector("matmul_add", "bias", bias, w.rows)?;
-        let mut out = vec![0.0; x.rows * w.rows];
-        let bias = Some(bias.storage.as_f32());
-        matmul::matmul_parallel(
-            x.storage.as_f32(),
-            w.storage.as_f32(),
-            bias,
-            w.cols,
-            w.rows,
-            &mut out,
-            self.threads,
-        );
-        Ok(tensor::owned(x.rows, w.rows, out))
+        self.linear("matmul_add", x, w, Some(bias.storage.floats("matmul_add")?))
     }
 
     fn add(&self, a: &CpuTensor, b: &CpuTensor) -> Result<CpuTensor> {
         same_shape("add", a, b)?;
         let out = a
             .storage
-            .as_f32()
+            .floats("add")?
             .iter()
-            .zip(b.storage.as_f32())
+            .zip(b.storage.floats("add")?)
             .map(|(x, y)| x + y)
             .collect();
         Ok(tensor::owned(a.rows, a.cols, out))
@@ -193,7 +190,11 @@ impl Backend for CpuBackend {
     fn silu_mul(&self, gate: &CpuTensor, up: &CpuTensor) -> Result<CpuTensor> {
         same_shape("silu_mul", gate, up)?;
         let mut out = vec![0.0; gate.len()];
-        act::silu_mul(gate.storage.as_f32(), up.storage.as_f32(), &mut out);
+        act::silu_mul(
+            gate.storage.floats("silu_mul")?,
+            up.storage.floats("silu_mul")?,
+            &mut out,
+        );
         Ok(tensor::owned(gate.rows, gate.cols, out))
     }
 
@@ -216,8 +217,8 @@ impl Backend for CpuBackend {
                 ),
             ));
         }
-        let mut out = x.storage.as_f32().to_vec();
-        rope::rope(&mut out, n_heads, pos, freqs.storage.as_f32(), layout);
+        let mut out = x.storage.floats("rope")?.to_vec();
+        rope::rope(&mut out, n_heads, pos, freqs.storage.floats("rope")?, layout);
         Ok(tensor::owned(x.rows, x.cols, out))
     }
 
@@ -240,7 +241,7 @@ impl Backend for CpuBackend {
                 "kv_write: the cache has to be an allocated tensor, not a weight".into(),
             ));
         };
-        dst[pos * cache.cols..(pos + rows.rows) * cache.cols].copy_from_slice(rows.storage.as_f32());
+        dst[pos * cache.cols..(pos + rows.rows) * cache.cols].copy_from_slice(rows.storage.floats("kv_write")?);
         Ok(())
     }
 
@@ -291,9 +292,9 @@ impl Backend for CpuBackend {
         };
         let mut out = vec![0.0; q.len()];
         attention::attention(
-            q.storage.as_f32(),
-            k_cache.storage.as_f32(),
-            v_cache.storage.as_f32(),
+            q.storage.floats("attention")?,
+            k_cache.storage.floats("attention")?,
+            v_cache.storage.floats("attention")?,
             heads,
             pos,
             &mut out,
@@ -309,8 +310,31 @@ impl Backend for CpuBackend {
                 limit: x.rows,
             });
         }
-        let values = x.storage.as_f32()[index * x.cols..(index + 1) * x.cols].to_vec();
+        let values = x.storage.floats("row")?[index * x.cols..(index + 1) * x.cols].to_vec();
         Ok(tensor::owned(1, x.cols, values))
+    }
+}
+
+impl CpuBackend {
+    /// `x · wᵀ (+ bias)` for a float or a quantized weight.
+    fn linear(&self, op: &'static str, x: &CpuTensor, w: &CpuTensor, bias: Option<&[f32]>) -> Result<CpuTensor> {
+        let input = x.storage.floats(op)?;
+        let mut out = vec![0.0; x.rows * w.rows];
+        match w.storage.quantized() {
+            Some(bytes) => {
+                matmul::matmul_quantized(input, bytes, w.dtype, bias, w.cols, w.rows, &mut out, self.threads);
+            }
+            None => matmul::matmul_parallel(
+                input,
+                w.storage.floats(op)?,
+                bias,
+                w.cols,
+                w.rows,
+                &mut out,
+                self.threads,
+            ),
+        }
+        Ok(tensor::owned(x.rows, w.rows, out))
     }
 }
 
@@ -450,5 +474,46 @@ mod tests {
         assert_eq!(cache.len(), 2);
         cache.clear();
         assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn quantized_weights_work_where_weights_go_and_nowhere_else() {
+        use std::sync::Arc;
+
+        // Two rows of one Q8_0 block each: row 0 is all 1.0, row 1 is all -0.5.
+        let mut bytes = Vec::new();
+        for (scale, q) in [(0.5f32, 2i8), (0.25, -2)] {
+            bytes.extend(half::f16::from_f32(scale).to_le_bytes());
+            bytes.extend([q as u8; 32]);
+        }
+        let mapped = MappedBytes {
+            bytes: Arc::new(bytes),
+            range: 0..68,
+        };
+        let w = CpuBackend.from_mmap(mapped, DType::Q8_0, 2, 32).unwrap();
+
+        let x = t(1, 32, &[1.0; 32]);
+        assert_eq!(
+            CpuBackend.to_f32(&CpuBackend.matmul(&x, &w).unwrap()).unwrap(),
+            [32.0, -16.0]
+        );
+        let bias = t(1, 2, &[1.0, 2.0]);
+        assert_eq!(
+            CpuBackend
+                .to_f32(&CpuBackend.matmul_add(&x, &w, &bias).unwrap())
+                .unwrap(),
+            [33.0, -14.0]
+        );
+        let rows = CpuBackend.embed(&w, &[1, 0]).unwrap();
+        assert_eq!(
+            CpuBackend.to_f32(&rows).unwrap()[..33],
+            [[-0.5; 32].as_slice(), &[1.0]].concat()
+        );
+        assert_eq!(CpuBackend.to_f32(&w).unwrap()[31..33], [1.0, -0.5]);
+
+        // As an activation it is an error, not garbage.
+        assert!(matches!(CpuBackend.add(&w, &w), Err(Error::UnsupportedDType { .. })));
+        assert!(matches!(CpuBackend.matmul(&w, &x), Err(Error::UnsupportedDType { .. })));
+        assert!(CpuBackend.rms_norm(&x, &w, 1e-5).is_err());
     }
 }

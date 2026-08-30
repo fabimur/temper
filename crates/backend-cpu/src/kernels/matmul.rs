@@ -1,5 +1,9 @@
 //! Dense matrix products.
 
+use temper_core::DType;
+
+use super::quant;
+
 /// Dot product with eight independent accumulators.
 ///
 /// A plain `zip().map().sum()` is a single dependency chain: float addition is not
@@ -89,6 +93,69 @@ pub fn matmul(x: &[f32], w: &[f32], bias: Option<&[f32]>, in_dim: usize, out_dim
     }
 }
 
+/// [`matmul`] with a block-quantized weight, without ever holding the whole weight
+/// as f32: one row at a time is decoded into a scratch buffer and used for every
+/// input row. A 7B model decoded up front would need 28 GB.
+#[allow(clippy::too_many_arguments)]
+pub fn matmul_quantized(
+    x: &[f32],
+    w: &[u8],
+    dtype: DType,
+    bias: Option<&[f32]>,
+    in_dim: usize,
+    out_dim: usize,
+    out: &mut [f32],
+    threads: usize,
+) {
+    let rows = x.len() / in_dim.max(1);
+    if rows == 0 || out_dim == 0 {
+        return;
+    }
+    let row_bytes = w.len() / out_dim;
+    debug_assert_eq!(dtype.byte_len(out_dim, in_dim), Some(w.len()));
+    debug_assert_eq!(rows * out_dim, out.len());
+
+    // Decoding a row is the expensive part, so the loop goes over outputs first and
+    // the results land as [output, row]; they are put in place at the end.
+    let outputs = |w: &[u8], bias: Option<&[f32]>, by_output: &mut [f32]| {
+        let mut weights = vec![0.0f32; in_dim];
+        for (o, (w_row, values)) in w
+            .chunks_exact(row_bytes)
+            .zip(by_output.chunks_exact_mut(rows))
+            .enumerate()
+        {
+            quant::dequantize(dtype, w_row, &mut weights);
+            let bias = bias.map_or(0.0, |bias| bias[o]);
+            for (value, x_row) in values.iter_mut().zip(x.chunks_exact(in_dim)) {
+                *value = dot(x_row, &weights) + bias;
+            }
+        }
+    };
+
+    let mut by_output = vec![0.0f32; out_dim * rows];
+    if threads <= 1 || rows * in_dim * out_dim < PARALLEL_THRESHOLD {
+        outputs(w, bias, &mut by_output);
+    } else {
+        let per_thread = out_dim.div_ceil(threads);
+        let outputs = &outputs;
+        std::thread::scope(|scope| {
+            let chunks = w
+                .chunks(per_thread * row_bytes)
+                .zip(by_output.chunks_mut(per_thread * rows));
+            for (i, (w_chunk, values)) in chunks.enumerate() {
+                let start = i * per_thread;
+                let bias_chunk = bias.map(|bias| &bias[start..start + values.len() / rows]);
+                scope.spawn(move || outputs(w_chunk, bias_chunk, values));
+            }
+        });
+    }
+    for (o, values) in by_output.chunks_exact(rows).enumerate() {
+        for (n, value) in values.iter().enumerate() {
+            out[n * out_dim + o] = *value;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +203,41 @@ mod tests {
                     let mut got = vec![0.0; rows * out_dim];
                     matmul_parallel(&x, &w, bias, in_dim, out_dim, &mut got, threads);
                     assert_eq!(got, expected, "{rows}x{in_dim}x{out_dim} on {threads} threads");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_quantized_version_matches_decoding_first() {
+        let wave = |len: usize, seed: f32| -> Vec<f32> { (0..len).map(|i| (i as f32 * seed).sin()).collect() };
+        for (dtype, block_bytes) in [(DType::Q8_0, 34), (DType::Q4_0, 18)] {
+            for (rows, in_dim, out_dim) in [(1, 64, 37), (5, 96, 211), (3, 32, 1)] {
+                // Any bytes are a valid quantized tensor; keep the scales small.
+                let mut w: Vec<u8> = (0..out_dim * in_dim / 32 * block_bytes)
+                    .map(|i| (i * 131 % 251) as u8)
+                    .collect();
+                for block in w.chunks_exact_mut(block_bytes) {
+                    let scale = 0.01 + f32::from(block[2]) / 1000.0;
+                    block[..2].copy_from_slice(&half::f16::from_f32(scale).to_le_bytes());
+                }
+                let mut decoded = vec![0.0; out_dim * in_dim];
+                quant::dequantize(dtype, &w, &mut decoded);
+                let x = wave(rows * in_dim, 0.37);
+                let bias = wave(out_dim, 1.9);
+                for bias in [None, Some(bias.as_slice())] {
+                    let mut expected = vec![0.0; rows * out_dim];
+                    matmul(&x, &decoded, bias, in_dim, out_dim, &mut expected);
+                    for threads in [1, 3, 8] {
+                        let mut got = vec![0.0; rows * out_dim];
+                        matmul_quantized(&x, &w, dtype, bias, in_dim, out_dim, &mut got, threads);
+                        assert_eq!(
+                            got,
+                            expected,
+                            "{} {rows}x{in_dim}x{out_dim} on {threads} threads",
+                            dtype.name()
+                        );
+                    }
                 }
             }
         }
