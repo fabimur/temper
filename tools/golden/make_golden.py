@@ -16,6 +16,13 @@ For each tiny model this writes two files into tests/fixtures:
   <name>.safetensors  input ids plus what transformers computes for them: the
                       hidden state after every layer, the final norm and the logits
 
+The quantized variants (<name>-q8_0, <name>-q4_0) store every matrix in a ggml block
+format. Their reference comes from transformers running on the weights decoded by
+the gguf package, so it checks our decoding and nothing else.
+
+quant-blocks.safetensors holds raw Q8_0 and Q4_0 blocks next to what the gguf
+package decodes them to, for a bit-for-bit comparison.
+
 The Rust side loads the GGUF, runs the same ids and compares layer by layer, so a
 mistake in RoPE, the weight layout or the attention mask shows up at the first layer
 that goes wrong instead of as slightly-off logits.
@@ -81,6 +88,15 @@ def randomize(model: torch.nn.Module) -> None:
                 param.copy_(1.0 + torch.randn(param.shape, generator=gen) * 0.1)
 
 
+def hf_permute(weight: np.ndarray, n_head: int) -> np.ndarray:
+    """The inverse of reverse_hf_permute: from the GGUF layout back to transformers'."""
+    return (
+        weight.reshape(n_head, weight.shape[0] // n_head // 2, 2, *weight.shape[1:])
+        .swapaxes(1, 2)
+        .reshape(weight.shape)
+    )
+
+
 def reverse_hf_permute(weight: np.ndarray, n_head: int) -> np.ndarray:
     """Undo the permutation transformers applies to q/k so that its rotate-half RoPE
     matches the original interleaved one. Same as convert_hf_to_gguf.py in llama.cpp:
@@ -115,7 +131,20 @@ def gguf_name(name: str) -> str | None:
     return f"blk.{layer}.{table[module]}.{kind}"
 
 
-def write_gguf(path: Path, arch: str, model: torch.nn.Module) -> None:
+QUANT_TYPES = {
+    "q8_0": gguf.GGMLQuantizationType.Q8_0,
+    "q4_0": gguf.GGMLQuantizationType.Q4_0,
+}
+
+
+def write_gguf(
+    path: Path,
+    arch: str,
+    model: torch.nn.Module,
+    qtype: gguf.GGMLQuantizationType | None = None,
+) -> None:
+    """With a qtype, matrices are stored quantized and the model is left holding
+    the decoded values, so that what it computes next is the reference for them."""
     config = model.config
     writer = gguf.GGUFWriter(path, arch)
     writer.add_name(path.stem)
@@ -139,7 +168,21 @@ def write_gguf(path: Path, arch: str, model: torch.nn.Module) -> None:
                 data = reverse_hf_permute(data, config.num_attention_heads)
             elif name.endswith("k_proj.weight"):
                 data = reverse_hf_permute(data, config.num_key_value_heads)
-        writer.add_tensor(gguf_name(name), np.ascontiguousarray(data))
+        data = np.ascontiguousarray(data)
+        if qtype is None or data.ndim < 2:
+            writer.add_tensor(gguf_name(name), data)
+            continue
+
+        blocks = gguf.quants.quantize(data, qtype)
+        writer.add_tensor(gguf_name(name), blocks, raw_dtype=qtype)
+        decoded = gguf.quants.dequantize(blocks, qtype).astype(np.float32)
+        if arch == "llama":
+            if name.endswith("q_proj.weight"):
+                decoded = hf_permute(decoded, config.num_attention_heads)
+            elif name.endswith("k_proj.weight"):
+                decoded = hf_permute(decoded, config.num_key_value_heads)
+        with torch.no_grad():
+            param.copy_(torch.from_numpy(np.ascontiguousarray(decoded)))
 
     writer.write_header_to_file()
     writer.write_kv_data_to_file()
@@ -174,6 +217,26 @@ def write_golden(path: Path, model: torch.nn.Module) -> None:
     save_file(tensors, path)
 
 
+def write_quant_blocks(path: Path) -> None:
+    """Rows with very different ranges, an all-zero row and a few extreme values,
+    quantized and decoded by the gguf package."""
+    rng = np.random.default_rng(SEED)
+    values = rng.standard_normal((12, 96)).astype(np.float32)
+    values *= np.logspace(-3, 2, 12, dtype=np.float32)[:, None]
+    values[3] = 0.0
+    values[5, ::7] = 250.0
+    values[6, 40] = -1e-6
+
+    tensors = {"values": values}
+    for name, qtype in QUANT_TYPES.items():
+        blocks = gguf.quants.quantize(values, qtype)
+        tensors[name] = np.ascontiguousarray(blocks).view(np.uint8)
+        tensors[f"{name}.decoded"] = gguf.quants.dequantize(blocks, qtype).astype(
+            np.float32
+        )
+    save_file(tensors, path)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, default=Path("tests/fixtures"))
@@ -191,6 +254,15 @@ def main() -> None:
         write_gguf(args.out / f"{name}.gguf", arch, model)
         write_golden(args.out / f"{name}.safetensors", model)
         print(f"{name}: {sum(p.numel() for p in model.parameters()):,} parameters")
+
+        for suffix, qtype in QUANT_TYPES.items():
+            # Each variant quantizes the original weights, not the previous variant's.
+            quantized = build().eval().to(torch.float32)
+            quantized.load_state_dict(model.state_dict())
+            write_gguf(args.out / f"{name}-{suffix}.gguf", arch, quantized, qtype)
+            write_golden(args.out / f"{name}-{suffix}.safetensors", quantized)
+
+    write_quant_blocks(args.out / "quant-blocks.safetensors")
 
 
 if __name__ == "__main__":
