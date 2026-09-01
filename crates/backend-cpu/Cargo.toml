@@ -13,3 +13,6 @@ workspace = true
 bytemuck = "1.25.2"
 half = "2.7.1"
 temper-core = { path = "../core" }
+
+[dev-dependencies]
+temper-loader = { path = "../loader" }
