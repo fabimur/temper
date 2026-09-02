@@ -74,6 +74,30 @@ fn tiny_qwen2_matches_transformers() {
     matches_transformers("tiny-qwen2");
 }
 
+// The quantized fixtures were made by decoding the blocks with the gguf package and
+// running transformers on the result. Decoding is exact, so the tolerance does not
+// change: any difference beyond rounding is a bug in how we read the blocks.
+
+#[test]
+fn tiny_llama_q8_0_matches_transformers() {
+    matches_transformers("tiny-llama-q8_0");
+}
+
+#[test]
+fn tiny_llama_q4_0_matches_transformers() {
+    matches_transformers("tiny-llama-q4_0");
+}
+
+#[test]
+fn tiny_qwen2_q8_0_matches_transformers() {
+    matches_transformers("tiny-qwen2-q8_0");
+}
+
+#[test]
+fn tiny_qwen2_q4_0_matches_transformers() {
+    matches_transformers("tiny-qwen2-q4_0");
+}
+
 /// Logits of the last position of the reference, which is what `forward` returns.
 fn last_logits(golden: &Golden) -> Vec<f32> {
     let vocab = golden.model.config().vocab_size;
