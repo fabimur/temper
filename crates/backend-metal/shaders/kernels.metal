@@ -183,6 +183,133 @@ kernel void add_bias(const device half* bias [[buffer(0)]],
     out[at] = half(float(out[at]) + float(bias[gid.x]));
 }
 
+// ---------------------------------------------------------------- quantized weights
+//
+// ggml's block formats: a row is cut into blocks of 32 weights, each block is an
+// f16 scale followed by the weights as small integers.
+//   Q8_0: 32 signed bytes, 34 bytes per block.
+//   Q4_0: 16 bytes, weight j in the low nibble of byte j and weight j + 16 in the
+//         high one, each nibble n standing for n - 8. 18 bytes per block.
+
+struct DequantParams {
+    uint blocks_per_row;
+    uint use_ids;
+};
+
+// Decodes rows to half: row gid.y of the output is row ids[gid.y] of the weight,
+// or simply row gid.y when use_ids is 0. One thread per block.
+// grid: (block, row)
+kernel void dequant_q8_0(const device uchar* w [[buffer(0)]],
+                         const device uint* ids [[buffer(1)]],
+                         device half* out [[buffer(2)]],
+                         constant DequantParams& p [[buffer(3)]],
+                         uint2 gid [[thread_position_in_grid]]) {
+    ulong src_row = p.use_ids != 0 ? ids[gid.y] : gid.y;
+    const device uchar* block = w + (src_row * p.blocks_per_row + gid.x) * 34;
+    float scale = float(*(const device half*)block);
+    device half* dst = out + ((ulong)gid.y * p.blocks_per_row + gid.x) * 32;
+    for (uint j = 0; j < 32; j += 4) {
+        float4 q = float4(*(const device packed_char4*)(block + 2 + j));
+        *(device packed_half4*)(dst + j) = half4(q * scale);
+    }
+}
+
+kernel void dequant_q4_0(const device uchar* w [[buffer(0)]],
+                         const device uint* ids [[buffer(1)]],
+                         device half* out [[buffer(2)]],
+                         constant DequantParams& p [[buffer(3)]],
+                         uint2 gid [[thread_position_in_grid]]) {
+    ulong src_row = p.use_ids != 0 ? ids[gid.y] : gid.y;
+    const device uchar* block = w + (src_row * p.blocks_per_row + gid.x) * 18;
+    float scale = float(*(const device half*)block);
+    device half* dst = out + ((ulong)gid.y * p.blocks_per_row + gid.x) * 32;
+    for (uint j = 0; j < 16; j += 4) {
+        uchar4 q = *(const device packed_uchar4*)(block + 2 + j);
+        *(device packed_half4*)(dst + j) = half4((float4(q & 0x0F) - 8.0f) * scale);
+        *(device packed_half4*)(dst + 16 + j) = half4((float4(q >> 4) - 8.0f) * scale);
+    }
+}
+
+// The matmul kernel above with the weight decoded on the fly: the lanes of a SIMD
+// group take one block each, multiply the integers with the input and apply the
+// scale once per block. The weights never exist as floats in memory, so a token
+// reads a quarter (Q4_0) or half (Q8_0) of the bytes an f16 model needs.
+// groups: (output column / MATMUL_ROWS, row)
+kernel void matmul_q8_0(const device half* x [[buffer(0)]],
+                        const device uchar* w [[buffer(1)]],
+                        const device half* bias [[buffer(2)]],
+                        device half* out [[buffer(3)]],
+                        constant MatmulParams& p [[buffer(4)]],
+                        uint2 group [[threadgroup_position_in_grid]],
+                        ushort lane [[thread_index_in_simdgroup]],
+                        ushort lanes [[threads_per_simdgroup]]) {
+    const device half* xr = x + (ulong)group.y * p.in_dim;
+    uint blocks = p.in_dim / 32;
+    for (uint r = 0; r < MATMUL_ROWS; r++) {
+        uint o = group.x * MATMUL_ROWS + r;
+        if (o >= p.out_dim) {
+            break;
+        }
+        const device uchar* wr = w + (ulong)o * blocks * 34;
+        float sum = 0.0f;
+        for (uint b = lane; b < blocks; b += lanes) {
+            const device uchar* block = wr + b * 34;
+            const device half* xb = xr + b * 32;
+            float4 acc = float4(0.0f);
+            for (uint j = 0; j < 32; j += 4) {
+                float4 q = float4(*(const device packed_char4*)(block + 2 + j));
+                acc += q * float4(*(const device packed_half4*)(xb + j));
+            }
+            sum += float(*(const device half*)block) * (acc.x + acc.y + acc.z + acc.w);
+        }
+        sum = simd_sum(sum);
+        if (lane == 0) {
+            if (p.has_bias != 0) {
+                sum += float(bias[o]);
+            }
+            out[(ulong)group.y * p.out_dim + o] = half(sum);
+        }
+    }
+}
+
+kernel void matmul_q4_0(const device half* x [[buffer(0)]],
+                        const device uchar* w [[buffer(1)]],
+                        const device half* bias [[buffer(2)]],
+                        device half* out [[buffer(3)]],
+                        constant MatmulParams& p [[buffer(4)]],
+                        uint2 group [[threadgroup_position_in_grid]],
+                        ushort lane [[thread_index_in_simdgroup]],
+                        ushort lanes [[threads_per_simdgroup]]) {
+    const device half* xr = x + (ulong)group.y * p.in_dim;
+    uint blocks = p.in_dim / 32;
+    for (uint r = 0; r < MATMUL_ROWS; r++) {
+        uint o = group.x * MATMUL_ROWS + r;
+        if (o >= p.out_dim) {
+            break;
+        }
+        const device uchar* wr = w + (ulong)o * blocks * 18;
+        float sum = 0.0f;
+        for (uint b = lane; b < blocks; b += lanes) {
+            const device uchar* block = wr + b * 18;
+            const device half* xb = xr + b * 32;
+            float4 acc = float4(0.0f);
+            for (uint j = 0; j < 16; j += 4) {
+                uchar4 q = *(const device packed_uchar4*)(block + 2 + j);
+                acc += (float4(q & 0x0F) - 8.0f) * float4(*(const device packed_half4*)(xb + j));
+                acc += (float4(q >> 4) - 8.0f) * float4(*(const device packed_half4*)(xb + 16 + j));
+            }
+            sum += float(*(const device half*)block) * (acc.x + acc.y + acc.z + acc.w);
+        }
+        sum = simd_sum(sum);
+        if (lane == 0) {
+            if (p.has_bias != 0) {
+                sum += float(bias[o]);
+            }
+            out[(ulong)group.y * p.out_dim + o] = half(sum);
+        }
+    }
+}
+
 // ---------------------------------------------------------------- element-wise
 
 kernel void add(const device half* a [[buffer(0)]],

@@ -305,9 +305,9 @@ impl MetalBackend {
         })
     }
 
-    /// A device buffer over an f16 weight, without copying when the weight lies in
-    /// whole pages of a mapping.
-    fn map_f16(&self, data: MappedBytes, rows: usize, cols: usize) -> Result<MetalTensor> {
+    /// A device buffer over a weight the kernels read in the format of the file (f16
+    /// or quantized), without copying when the weight lies in whole pages of a mapping.
+    fn map_weight(&self, data: MappedBytes, dtype: DType, rows: usize, cols: usize) -> Result<MetalTensor> {
         let whole: &[u8] = (*data.bytes).as_ref();
         let base = whole.as_ptr() as usize;
         // Only whole pages of the mapping are wrapped, so the buffer never reaches
@@ -355,14 +355,14 @@ impl MetalBackend {
                     pool: None,
                     _mapping: Some(data.bytes.clone()),
                 };
-                return Ok(Tensor::new(rows, cols, DType::F16, storage));
+                return Ok(Tensor::new(rows, cols, dtype, storage));
             }
         }
         // Not a page-aligned mapping (or Metal would not take it): copy.
         let bytes = data.as_slice();
         let buffer = self.pool.fresh(bytes.len())?;
         fill_buffer(&buffer, bytes.len(), |dst| dst.copy_from_slice(bytes));
-        Ok(Self::owned(buffer, rows, cols, DType::F16, false))
+        Ok(Self::owned(buffer, rows, cols, dtype, false))
     }
 }
 
@@ -422,7 +422,7 @@ impl Backend for MetalBackend {
             }
         }
         match dtype {
-            DType::F16 => self.map_f16(data, rows, cols),
+            DType::F16 | DType::Q8_0 | DType::Q4_0 => self.map_weight(data, dtype, rows, cols),
             DType::F32 => {
                 // Norm weights and biases are stored as f32. They are small.
                 let buffer = self.pool.fresh(rows * cols * 2)?;
@@ -434,10 +434,6 @@ impl Backend for MetalBackend {
                 });
                 Ok(Self::owned(buffer, rows, cols, DType::F16, false))
             }
-            other => Err(Error::UnsupportedDType {
-                op: "from_mmap",
-                dtype: other.name(),
-            }),
         }
     }
 
@@ -473,6 +469,9 @@ impl Backend for MetalBackend {
     }
 
     fn to_f32(&self, x: &MetalTensor) -> Result<Vec<f32>> {
+        if x.dtype.is_quantized() {
+            return self.to_f32(&self.dequantize("to_f32", x, None)?);
+        }
         let width = match x.dtype {
             DType::F16 => 2,
             DType::F32 => 4,
@@ -518,7 +517,6 @@ impl Backend for MetalBackend {
     }
 
     fn embed(&self, table: &MetalTensor, ids: &[u32]) -> Result<MetalTensor> {
-        expect("embed", table, DType::F16)?;
         if let Some(&id) = ids.iter().find(|&&id| id as usize >= table.rows) {
             return Err(Error::OutOfRange {
                 op: "embed",
@@ -531,14 +529,16 @@ impl Backend for MetalBackend {
                 out.copy_from_slice(&id.to_le_bytes());
             }
         })?;
-        let out = self.temporary(ids.len(), table.cols)?;
-        let params = [index("embed", table.cols)?];
-        self.run(
-            Kernel::Embed,
-            &[bind(table), (&id_buffer, 0), bind(&out)],
-            &params,
-            [table.cols, ids.len(), 1],
-        )?;
+        let out = if table.dtype.is_quantized() {
+            self.dequantize("embed", table, Some((&id_buffer, ids.len())))?
+        } else {
+            expect("embed", table, DType::F16)?;
+            let out = self.temporary(ids.len(), table.cols)?;
+            let params = [index("embed", table.cols)?];
+            let buffers = [bind(table), (&*id_buffer, 0), bind(&out)];
+            self.run(Kernel::Embed, &buffers, &params, [table.cols, ids.len(), 1])?;
+            out
+        };
         self.pool.give(id_buffer);
         Ok(out)
     }
@@ -745,7 +745,18 @@ impl MetalBackend {
         bias: Option<&MetalTensor>,
     ) -> Result<MetalTensor> {
         expect(op, x, DType::F16)?;
-        expect(op, w, DType::F16)?;
+        // One row at a time, the weight is used in whatever format the file has it.
+        let row_kernel = match w.dtype {
+            DType::F16 => Kernel::Matmul,
+            DType::Q8_0 => Kernel::MatmulQ8,
+            DType::Q4_0 => Kernel::MatmulQ4,
+            DType::F32 => {
+                return Err(Error::UnsupportedDType {
+                    op,
+                    dtype: w.dtype.name(),
+                });
+            }
+        };
         if x.cols != w.cols {
             return Err(Error::shape(
                 op,
@@ -771,8 +782,23 @@ impl MetalBackend {
             0
         };
         if tiled > 0 {
+            // The tiled kernel wants f16. Decoding a quantized weight for it costs
+            // one pass over the weight, which a prompt's worth of rows pays back
+            // many times; the decoded copy is a pooled temporary.
+            let decoded;
+            let weight = if w.dtype.is_quantized() {
+                decoded = self.dequantize(op, w, None)?;
+                &decoded
+            } else {
+                w
+            };
             let groups = [w.rows / TILE, tiled.div_ceil(TILE * TILE_BLOCKS), 1];
-            self.run_groups(Kernel::MatmulTiles, &[bind(x), bind(w), bind(&out)], &params, groups)?;
+            self.run_groups(
+                Kernel::MatmulTiles,
+                &[bind(x), bind(weight), bind(&out)],
+                &params,
+                groups,
+            )?;
             if let Some(bias) = bias {
                 self.run(Kernel::AddBias, &[bind(bias), bind(&out)], &params, [w.rows, tiled, 1])?;
             }
@@ -785,8 +811,31 @@ impl MetalBackend {
             // Every slot the kernel declares needs a buffer, used or not.
             let bias = bind(bias.unwrap_or(x));
             let groups = [w.rows.div_ceil(MATMUL_ROWS), x.rows - tiled, 1];
-            self.run_groups(Kernel::Matmul, &[x_rest, bind(w), bias, out_rest], &params, groups)?;
+            self.run_groups(row_kernel, &[x_rest, bind(w), bias, out_rest], &params, groups)?;
         }
+        Ok(out)
+    }
+
+    /// Decodes a quantized weight into a temporary f16 tensor: the rows that `ids`
+    /// (a buffer of row indices and how many) name, or all of them.
+    fn dequantize(&self, op: &'static str, w: &MetalTensor, ids: Option<(&Buffer, usize)>) -> Result<MetalTensor> {
+        let kernel = match w.dtype {
+            DType::Q8_0 => Kernel::DequantQ8,
+            DType::Q4_0 => Kernel::DequantQ4,
+            other => {
+                return Err(Error::UnsupportedDType {
+                    op,
+                    dtype: other.name(),
+                });
+            }
+        };
+        let blocks = w.cols / 32;
+        let rows = ids.map_or(w.rows, |(_, count)| count);
+        let out = self.temporary(rows, w.cols)?;
+        let params = [index(op, blocks)?, u32::from(ids.is_some())];
+        // Without ids the slot still needs a buffer; the kernel does not read it.
+        let id_buffer = ids.map_or(bind(w), |(buffer, _)| (&**buffer, 0));
+        self.run(kernel, &[bind(w), id_buffer, bind(&out)], &params, [blocks, rows, 1])?;
         Ok(out)
     }
 
