@@ -9,7 +9,7 @@ use common::{TOLERANCE, cpu};
 use proptest::prelude::*;
 use temper_backend_metal::MetalBackend;
 use temper_core::compare::max_rel_diff;
-use temper_core::{Attention, Backend, RopeLayout, Tensor};
+use temper_core::{Attention, Backend, DType, MappedBytes, RopeLayout, Tensor};
 
 thread_local! {
     // The backend is not Send, and compiling the kernels for every case would be slow.
@@ -54,6 +54,19 @@ trait Ops {
     fn row(&self, x: &Mat, index: usize) -> Vec<f32>;
     fn rope(&self, x: &Mat, freqs: &[f32], layout: RopeLayout, n_heads: usize, pos: usize) -> Vec<f32>;
     fn attention(&self, case: &AttentionCase) -> Vec<f32>;
+    fn quantized(&self, case: &QuantCase) -> Vec<f32>;
+}
+
+/// A quantized weight as raw blocks, an input for it, and rows to look up.
+#[derive(Debug, Clone)]
+struct QuantCase {
+    dtype: DType,
+    rows: usize,
+    cols: usize,
+    blocks: Vec<u8>,
+    x: Mat,
+    bias: Option<Mat>,
+    ids: Vec<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -138,6 +151,29 @@ impl<B: Backend> Ops for B {
         self.end_step().unwrap();
         self.to_f32(&out).unwrap()
     }
+
+    /// The matmul, the embedding lookup and the full decode, one after the other.
+    fn quantized(&self, case: &QuantCase) -> Vec<f32> {
+        let w = quantized_weight(self, case);
+        let x = up(self, &case.x);
+        let product = match &case.bias {
+            Some(bias) => self.matmul_add(&x, &w, &up(self, bias)),
+            None => Backend::matmul(self, &x, &w),
+        };
+        let mut all = self.to_f32(&product.unwrap()).unwrap();
+        all.extend(self.to_f32(&Backend::embed(self, &w, &case.ids).unwrap()).unwrap());
+        all.extend(self.to_f32(&w).unwrap());
+        all
+    }
+}
+
+fn quantized_weight<B: Backend>(backend: &B, case: &QuantCase) -> Tensor<B::Storage> {
+    let bytes: temper_core::SharedBytes = std::sync::Arc::new(case.blocks.clone());
+    let mapped = MappedBytes {
+        bytes,
+        range: 0..case.blocks.len(),
+    };
+    backend.from_mmap(mapped, case.dtype, case.rows, case.cols).unwrap()
 }
 
 fn up<B: Backend + ?Sized>(backend: &B, m: &Mat) -> Tensor<B::Storage> {
@@ -176,6 +212,45 @@ fn attention_case() -> impl Strategy<Value = AttentionCase> {
                 })
         },
     )
+}
+
+fn quant_case() -> impl Strategy<Value = QuantCase> {
+    // (type, output rows, blocks per row, input rows, bias?)
+    (
+        prop_oneof![Just(DType::Q8_0), Just(DType::Q4_0)],
+        1usize..40,
+        1usize..5,
+        1usize..20,
+        any::<bool>(),
+    )
+        .prop_flat_map(|(dtype, rows, blocks_per_row, n, with_bias)| {
+            let cols = 32 * blocks_per_row;
+            let (_, block_bytes) = dtype.block();
+            // Any bytes are valid blocks; only the scales are kept in a sane range.
+            let blocks =
+                prop::collection::vec(any::<u8>(), rows * blocks_per_row * block_bytes).prop_map(move |mut bytes| {
+                    for block in bytes.chunks_exact_mut(block_bytes) {
+                        let scale = 0.002 + f32::from(block[0]) / 2000.0;
+                        block[..2].copy_from_slice(&half::f16::from_f32(scale).to_le_bytes());
+                    }
+                    bytes
+                });
+            (
+                blocks,
+                mat(n, cols, 2.0),
+                mat(1, rows, 2.0),
+                prop::collection::vec(0..rows as u32, 1..6),
+            )
+                .prop_map(move |(blocks, x, bias, ids)| QuantCase {
+                    dtype,
+                    rows,
+                    cols,
+                    blocks,
+                    x,
+                    bias: with_bias.then_some(bias),
+                    ids,
+                })
+        })
 }
 
 proptest! {
@@ -229,6 +304,11 @@ proptest! {
         pos in prop_oneof![0usize..64, 4_000usize..33_000],
     ) {
         agree(|b| b.rope(&x, &freqs, layout, n_heads, pos))?;
+    }
+
+    #[test]
+    fn quantized_weights(case in quant_case()) {
+        agree(|b| b.quantized(&case))?;
     }
 
     #[test]

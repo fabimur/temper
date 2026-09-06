@@ -83,6 +83,18 @@ fn tiny_qwen2_matches_the_cpu_backend() {
 }
 
 #[test]
+fn quantized_models_match_the_cpu_backend() {
+    for name in [
+        "tiny-llama-q8_0.gguf",
+        "tiny-llama-q4_0.gguf",
+        "tiny-qwen2-q8_0.gguf",
+        "tiny-qwen2-q4_0.gguf",
+    ] {
+        matches_the_cpu_backend(name);
+    }
+}
+
+#[test]
 fn precompiled_and_runtime_compiled_kernels_agree() {
     if metal().is_none() {
         return;
@@ -204,7 +216,7 @@ fn weights_that_are_not_page_aligned_are_copied() {
     assert_eq!(metal.mapped_files(), 0);
     assert_eq!(metal.to_f32(&weight).unwrap(), values);
 
-    // f32 weights are narrowed to f16, quantized ones are not supported yet.
+    // f32 weights are narrowed to f16.
     let f32_bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
     let shared: temper_core::SharedBytes = std::sync::Arc::new(f32_bytes);
     let mapped = MappedBytes {
