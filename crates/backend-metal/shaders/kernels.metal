@@ -111,66 +111,90 @@ kernel void matmul(const device half* x [[buffer(0)]],
     }
 }
 
-// The same product for a block of 8 rows by 8 outputs at a time, with the matrix
-// operations of a SIMD group: out[n0.., o0..] = sum over i of X[n0.., i..] * Wt[i.., o0..].
-// Much faster than the kernel above when there are many rows (a prompt), because
-// every weight that is loaded is used for eight rows.
-// Needs in_dim and out_dim to be multiples of 8. Rows that do not fill a block go
-// through the kernel above.
-// One SIMD group takes 4 blocks of rows for one block of outputs, so each
-// block of weights it loads is used 4 times.
-// groups: (output column / 8, row / 32)
+// The same product for prompts, a block of 32 rows by 32 outputs per threadgroup.
+//
+// The group walks the input dimension 32 elements at a time. For each step its 128
+// threads first copy the two blocks involved (32 rows of input, 32 rows of weight)
+// into threadgroup memory, a short run of neighbouring elements each, so device
+// memory is read in long contiguous runs and every element that is read gets
+// used many times. Then each of the four SIMD groups multiplies its eight rows
+// against all 32 outputs with the 8x8 matrix operations, summing in float.
+//
+// Needs in_dim to be a multiple of 32 and rows and out_dim multiples of 8; blocks
+// that stick out past the end repeat the last row or output and are not stored.
+// groups: (output column / 32, row / 32), 128 threads each
+#define STAGE_ROWS 32
+#define STAGE_COLS 32
+#define STAGE_K 32
+
 kernel void matmul_tiles(const device half* x [[buffer(0)]],
                          const device half* w [[buffer(1)]],
                          device half* out [[buffer(2)]],
                          constant MatmulParams& p [[buffer(3)]],
-                         uint2 group [[threadgroup_position_in_grid]]) {
-    ulong o0 = 8 * group.x;
-    // When the rows run out before the group does, the spare blocks redo the
-    // last one. Writing the same values twice is harmless and keeps the loop
-    // free of branches.
-    ulong last_block = p.rows - 8;
-    ulong n0 = min((ulong)(32 * group.y + 0), last_block);
-    ulong n1 = min((ulong)(32 * group.y + 8), last_block);
-    ulong n2 = min((ulong)(32 * group.y + 16), last_block);
-    ulong n3 = min((ulong)(32 * group.y + 24), last_block);
-    simdgroup_half8x8 b;
-    simdgroup_half8x8 a0;
+                         uint2 group [[threadgroup_position_in_grid]],
+                         ushort tid [[thread_index_in_threadgroup]],
+                         ushort sg [[simdgroup_index_in_threadgroup]]) {
+    threadgroup half a_s[STAGE_ROWS * STAGE_K];     // [row][k]
+    threadgroup half b_s[STAGE_COLS * STAGE_K];     // [output][k]
+    threadgroup float c_s[STAGE_ROWS * STAGE_COLS]; // [row][output], for the result
+
+    uint n0 = STAGE_ROWS * group.y;
+    uint o0 = STAGE_COLS * group.x;
+    // This thread's share of each copy: a run of elements of one row.
+    uint a_line = tid / 4;
+    uint a_seg = 8 * (tid % 4);
+    uint b_line = tid / 4;
+    uint b_seg = 8 * (tid % 4);
+    const device half* x_src = x + (ulong)min(n0 + a_line, p.rows - 1) * p.in_dim + a_seg;
+    const device half* w_src = w + (ulong)min(o0 + b_line, p.out_dim - 1) * p.in_dim + b_seg;
+    threadgroup half* a_dst = a_s + a_line * STAGE_K + a_seg;
+    threadgroup half* b_dst = b_s + b_line * STAGE_K + b_seg;
+
     simdgroup_float8x8 acc0 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
-    simdgroup_half8x8 a1;
     simdgroup_float8x8 acc1 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
-    simdgroup_half8x8 a2;
     simdgroup_float8x8 acc2 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
-    simdgroup_half8x8 a3;
     simdgroup_float8x8 acc3 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
-    uint last = p.in_dim - 8;
-    for (uint i = 0; i < last; i += 8) {
-        // The weight is [out, in]; loading it transposed gives the [in, out] block.
-        simdgroup_load(b, w, p.in_dim, ulong2(i, o0), true);
-        simdgroup_load(a0, x, p.in_dim, ulong2(i, n0));
-        simdgroup_multiply_accumulate(acc0, a0, b, acc0);
-        simdgroup_load(a1, x, p.in_dim, ulong2(i, n1));
-        simdgroup_multiply_accumulate(acc1, a1, b, acc1);
-        simdgroup_load(a2, x, p.in_dim, ulong2(i, n2));
-        simdgroup_multiply_accumulate(acc2, a2, b, acc2);
-        simdgroup_load(a3, x, p.in_dim, ulong2(i, n3));
-        simdgroup_multiply_accumulate(acc3, a3, b, acc3);
+    simdgroup_half8x8 a;
+    simdgroup_half8x8 b;
+
+    for (uint i = 0; i < p.in_dim; i += STAGE_K) {
+        *(threadgroup packed_half4*)(a_dst + 0) = *(const device packed_half4*)(x_src + i + 0);
+        *(threadgroup packed_half4*)(a_dst + 4) = *(const device packed_half4*)(x_src + i + 4);
+        *(threadgroup packed_half4*)(b_dst + 0) = *(const device packed_half4*)(w_src + i + 0);
+        *(threadgroup packed_half4*)(b_dst + 4) = *(const device packed_half4*)(w_src + i + 4);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        for (uint k = 0; k < STAGE_K; k += 8) {
+            simdgroup_load(a, a_s, STAGE_K, ulong2(k, 8 * sg));
+            // b_s is [output][k]; loaded transposed it is the [k][output] block.
+            simdgroup_load(b, b_s, STAGE_K, ulong2(k, 0), true);
+            simdgroup_multiply_accumulate(acc0, a, b, acc0);
+            simdgroup_load(b, b_s, STAGE_K, ulong2(k, 8), true);
+            simdgroup_multiply_accumulate(acc1, a, b, acc1);
+            simdgroup_load(b, b_s, STAGE_K, ulong2(k, 16), true);
+            simdgroup_multiply_accumulate(acc2, a, b, acc2);
+            simdgroup_load(b, b_s, STAGE_K, ulong2(k, 24), true);
+            simdgroup_multiply_accumulate(acc3, a, b, acc3);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-    // The last step rounds the float sums to half on the way out.
-    simdgroup_half8x8 result;
-    simdgroup_load(b, w, p.in_dim, ulong2(last, o0), true);
-    simdgroup_load(a0, x, p.in_dim, ulong2(last, n0));
-    simdgroup_multiply_accumulate(result, a0, b, acc0);
-    simdgroup_store(result, out, p.out_dim, ulong2(o0, n0));
-    simdgroup_load(a1, x, p.in_dim, ulong2(last, n1));
-    simdgroup_multiply_accumulate(result, a1, b, acc1);
-    simdgroup_store(result, out, p.out_dim, ulong2(o0, n1));
-    simdgroup_load(a2, x, p.in_dim, ulong2(last, n2));
-    simdgroup_multiply_accumulate(result, a2, b, acc2);
-    simdgroup_store(result, out, p.out_dim, ulong2(o0, n2));
-    simdgroup_load(a3, x, p.in_dim, ulong2(last, n3));
-    simdgroup_multiply_accumulate(result, a3, b, acc3);
-    simdgroup_store(result, out, p.out_dim, ulong2(o0, n3));
+
+    // The sums go through threadgroup memory to be rounded to half: thread t of
+    // a row writes the outputs t, t + 4, ... of it.
+    simdgroup_store(acc0, c_s, STAGE_COLS, ulong2(0, 8 * sg));
+    simdgroup_store(acc1, c_s, STAGE_COLS, ulong2(8, 8 * sg));
+    simdgroup_store(acc2, c_s, STAGE_COLS, ulong2(16, 8 * sg));
+    simdgroup_store(acc3, c_s, STAGE_COLS, ulong2(24, 8 * sg));
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint row = tid / 4;
+    if (n0 + row < p.rows) {
+        for (uint c = 4 * (tid % 4); c < STAGE_COLS; c += 16) {
+            if (o0 + c < p.out_dim) {
+                device half* dst = out + (ulong)(n0 + row) * p.out_dim + o0 + c;
+                *(device packed_half4*)(dst) = half4(*(threadgroup packed_float4*)(c_s + row * STAGE_COLS + c));
+            }
+        }
+    }
 }
 
 // out[n, o] += bias[o], for the rows matmul_tiles produced.

@@ -141,6 +141,12 @@ impl Pipeline {
 }
 
 impl Pipeline {
+    /// Whether a threadgroup of `threads` threads is allowed and is a whole number
+    /// of SIMD groups.
+    pub fn fits(&self, threads: usize) -> bool {
+        threads <= self.max_threads && threads.is_multiple_of(self.width)
+    }
+
     /// A threadgroup that is exactly one SIMD group.
     pub fn simd_group(&self) -> MTLSize {
         MTLSize {

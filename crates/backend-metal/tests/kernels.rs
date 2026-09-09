@@ -258,9 +258,9 @@ proptest! {
 
     #[test]
     fn matmul(
-        (x, w, bias) in (1usize..20, 1usize..80, 1usize..40, any::<bool>())
+        (x, w, bias) in (1usize..44, 1usize..80, 1usize..70, any::<bool>())
             // Half the cases get dimensions the tiled kernel accepts.
-            .prop_map(|(n, in_dim, out_dim, tiles)| if tiles { (n, in_dim.next_multiple_of(8), out_dim.next_multiple_of(8)) } else { (n, in_dim, out_dim) })
+            .prop_map(|(n, in_dim, out_dim, tiles)| if tiles { (n, in_dim.next_multiple_of(32), out_dim.next_multiple_of(8)) } else { (n, in_dim, out_dim) })
             .prop_flat_map(|(n, in_dim, out_dim)| (mat(n, in_dim, 2.0), mat(out_dim, in_dim, 2.0), mat(1, out_dim, 2.0))),
         with_bias: bool,
     ) {

@@ -74,8 +74,10 @@ pub struct MetalBackend {
 const MATMUL_ROWS: usize = 4;
 /// Side of the blocks the tiled matmul kernel works on.
 const TILE: usize = 8;
-/// Blocks of rows one SIMD group of the tiled kernel takes. Has to match the shader.
-const TILE_BLOCKS: usize = 4;
+/// Side of the blocks one threadgroup of the tiled kernel stages, and the threads
+/// it needs for that. Both have to match the shader.
+const STAGE: usize = 32;
+const STAGE_THREADS: usize = 128;
 
 type Bound<'a> = (&'a ProtocolObject<dyn MTLBuffer>, usize);
 
@@ -234,13 +236,13 @@ impl MetalBackend {
     /// Encodes one kernel invocation with one thread per grid point. `buffers` are
     /// bound in order, then `params`.
     fn run(&self, kernel: Kernel, buffers: &[Bound<'_>], params: &[u32], grid: [usize; 3]) -> Result<()> {
-        self.encode(kernel, buffers, params, grid, false)
+        self.encode(kernel, buffers, params, grid, None)
     }
 
     /// Like `run`, but every grid point gets a whole SIMD group whose lanes share
     /// the work, for the kernels that reduce over a row.
     fn run_groups(&self, kernel: Kernel, buffers: &[Bound<'_>], params: &[u32], grid: [usize; 3]) -> Result<()> {
-        self.encode(kernel, buffers, params, grid, true)
+        self.encode(kernel, buffers, params, grid, Some(0))
     }
 
     fn encode(
@@ -249,7 +251,9 @@ impl MetalBackend {
         buffers: &[Bound<'_>],
         params: &[u32],
         grid: [usize; 3],
-        simd_groups: bool,
+        // None: a thread per grid point. Some(n): a threadgroup of n threads per grid
+        // point, or of one SIMD group when n is 0.
+        group_threads: Option<usize>,
     ) -> Result<()> {
         if grid.contains(&0) {
             return Ok(());
@@ -292,10 +296,17 @@ impl MetalBackend {
                 height: grid[1],
                 depth: grid[2],
             };
-            if simd_groups {
-                encoder.dispatchThreadgroups_threadsPerThreadgroup(size, pipeline.simd_group());
-            } else {
-                encoder.dispatchThreads_threadsPerThreadgroup(size, pipeline.group(grid));
+            match group_threads {
+                None => encoder.dispatchThreads_threadsPerThreadgroup(size, pipeline.group(grid)),
+                Some(0) => encoder.dispatchThreadgroups_threadsPerThreadgroup(size, pipeline.simd_group()),
+                Some(threads) => {
+                    let group = MTLSize {
+                        width: threads,
+                        height: 1,
+                        depth: 1,
+                    };
+                    encoder.dispatchThreadgroups_threadsPerThreadgroup(size, group);
+                }
             }
 
             if !step.open {
@@ -776,7 +787,8 @@ impl MetalBackend {
 
         // Whole blocks of eight rows go through the tiled kernel, when the weight
         // has a shape it can handle. A single row never does.
-        let tiled = if w.cols.is_multiple_of(TILE) && w.rows.is_multiple_of(TILE) {
+        let tiles = self.context.pipeline(Kernel::MatmulTiles);
+        let tiled = if w.cols.is_multiple_of(STAGE) && w.rows.is_multiple_of(TILE) && tiles.fits(STAGE_THREADS) {
             x.rows / TILE * TILE
         } else {
             0
@@ -792,13 +804,9 @@ impl MetalBackend {
             } else {
                 w
             };
-            let groups = [w.rows / TILE, tiled.div_ceil(TILE * TILE_BLOCKS), 1];
-            self.run_groups(
-                Kernel::MatmulTiles,
-                &[bind(x), bind(weight), bind(&out)],
-                &params,
-                groups,
-            )?;
+            let groups = [w.rows.div_ceil(STAGE), tiled.div_ceil(STAGE), 1];
+            let buffers = [bind(x), bind(weight), bind(&out)];
+            self.encode(Kernel::MatmulTiles, &buffers, &params, groups, Some(STAGE_THREADS))?;
             if let Some(bias) = bias {
                 self.run(Kernel::AddBias, &[bind(bias), bind(&out)], &params, [w.rows, tiled, 1])?;
             }
