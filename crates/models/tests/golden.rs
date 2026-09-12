@@ -189,3 +189,14 @@ fn a_full_cache_is_an_error_not_a_panic() {
     // Token ids come from outside; one past the vocabulary must not index out of bounds.
     assert!(golden.model.forward(&CpuBackend::new(), &[256], &mut cache).is_err());
 }
+
+#[test]
+fn forward_all_returns_the_logits_of_every_position() {
+    let golden = load("tiny-qwen2");
+    let mut cache = golden.model.new_cache(&CpuBackend::new(), 32).unwrap();
+    let logits = golden
+        .model
+        .forward_all(&CpuBackend::new(), &golden.tokens, &mut cache)
+        .unwrap();
+    check(&golden, "logits", &logits);
+}

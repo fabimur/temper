@@ -125,6 +125,16 @@ impl<B: Backend> Llama<B> {
         Ok(backend.to_f32(&logits)?)
     }
 
+    /// Like [`forward`](Self::forward), but returns the logits of every position,
+    /// `[tokens.len(), vocab_size]` row by row. For scoring text, not for generating.
+    pub fn forward_all(&self, backend: &B, tokens: &[u32], cache: &mut KvCache<B>) -> Result<Vec<f32>> {
+        backend.begin_step()?;
+        let hidden = self.layers_forward(backend, tokens, cache, None)?;
+        let logits = self.head(backend, &hidden)?.1;
+        backend.end_step()?;
+        Ok(backend.to_f32(&logits)?)
+    }
+
     /// Like [`forward`](Self::forward), but keeps every intermediate state and computes
     /// logits for all positions. Slow; only for tests.
     pub fn forward_traced(&self, backend: &B, tokens: &[u32], cache: &mut KvCache<B>) -> Result<Trace> {
