@@ -297,3 +297,25 @@ fn a_prompt_fed_in_pieces_gives_the_same_output() {
         assert_eq!(run_with(chunk), whole, "chunks of {chunk}");
     }
 }
+
+#[test]
+fn perplexity_of_a_random_model_is_about_the_vocabulary_size() {
+    use temper_engine::perplexity::perplexity;
+
+    let f = load();
+    let tokens: Vec<u32> = (0..70).map(|i| (i * 37 + 11) % 256).collect();
+    let mut calls = 0;
+    let result = perplexity(&f.model, &CpuBackend::new(), &tokens, 16, None, |_, _| calls += 1).unwrap();
+    // 70 tokens are 4 whole windows of 16; each scores positions 8..15.
+    assert_eq!((result.windows, result.tokens, calls), (4, 28, 4));
+    // An untrained model knows nothing: it is as lost as a uniform guess, give or take.
+    assert!(
+        result.perplexity > 50.0 && result.perplexity < 5000.0,
+        "{}",
+        result.perplexity
+    );
+
+    let limited = perplexity(&f.model, &CpuBackend::new(), &tokens, 16, Some(2), |_, _| {}).unwrap();
+    assert_eq!((limited.windows, limited.tokens), (2, 14));
+    assert!(perplexity(&f.model, &CpuBackend::new(), &tokens[..10], 16, None, |_, _| {}).is_err());
+}
