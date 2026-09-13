@@ -3,7 +3,9 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+mod backend;
 mod inspect;
+mod perplexity;
 mod run;
 
 #[derive(Parser)]
@@ -17,6 +19,8 @@ struct Cli {
 enum Command {
     /// Chat with a model in the terminal
     Run(run::Args),
+    /// Measure how well a model predicts a text, the way llama.cpp does
+    Perplexity(perplexity::Args),
     /// Print the metadata and tensors of a GGUF file
     Inspect {
         /// Path to a .gguf file
@@ -31,6 +35,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Command::Run(args) => run::run(&args),
+        Command::Perplexity(args) => perplexity::run(&args),
         Command::Inspect { file, no_tensors } => inspect::run(&file, !no_tensors),
     };
     match result {

@@ -6,22 +6,13 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use temper_backend_cpu::CpuBackend;
 use temper_core::Backend;
 use temper_engine::generate::{GenerateParams, Generation, Session, generate, kv_capacity};
 use temper_engine::runtime::LoadedModel;
 use temper_engine::sampler::SamplerConfig;
 use temper_loader::chat::Message;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-pub enum BackendKind {
-    /// Reference implementation, runs anywhere
-    Cpu,
-    /// The GPU, on Apple Silicon
-    Metal,
-}
-
-const DEFAULT_BACKEND: &str = if cfg!(target_os = "macos") { "metal" } else { "cpu" };
+use crate::backend::{BackendKind, DEFAULT_BACKEND, with_backend};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -97,21 +88,7 @@ impl Args {
 }
 
 pub fn run(args: &Args) -> Result<()> {
-    match args.backend {
-        BackendKind::Cpu => chat(&CpuBackend::new(), args),
-        BackendKind::Metal => run_on_metal(args),
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn run_on_metal(args: &Args) -> Result<()> {
-    let backend = temper_backend_metal::MetalBackend::new().context("could not start the Metal backend")?;
-    chat(&backend, args)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn run_on_metal(_: &Args) -> Result<()> {
-    bail!("the Metal backend only exists on macOS, use --backend cpu")
+    with_backend!(args.backend, chat, args)
 }
 
 fn chat<B: Backend>(backend: &B, args: &Args) -> Result<()> {
