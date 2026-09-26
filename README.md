@@ -12,7 +12,8 @@ the KV cache and the sampler are all written here.
 
 ## Status
 
-Work in progress. It can chat on the GPU or the CPU with f16 and f32 models:
+Work in progress. It can chat on the GPU or the CPU with f32, f16, Q8_0 and Q4_0
+models:
 
 - [x] GGUF v3 parser: metadata, tensor infos, mmap-backed tensor data
 - [x] `temper inspect`
@@ -22,12 +23,13 @@ Work in progress. It can chat on the GPU or the CPU with f16 and f32 models:
 - [x] `temper run`
 - [x] Metal backend: f16 kernels, one command buffer per token, pooled buffers,
       weights used straight from the mapped file
-- [ ] Q8_0 / Q4_0 quantization
+- [x] Q8_0 / Q4_0 weights, decoded inside the matmul kernel; decoding checked bit
+      for bit against ggml, perplexity against llama.cpp
 - [ ] OpenAI-compatible server
 
 ## Usage
 
-Chat with a model. It needs the GGUF file (f16 or f32 for now) and the model's
+Chat with a model. It needs the GGUF file and the model's
 `tokenizer.json` next to it:
 
 ```bash
@@ -52,19 +54,48 @@ It runs on the GPU by default; `--backend cpu` selects the reference implementat
 
 ## Performance
 
-Qwen2.5-0.5B-Instruct in f16 on an Apple M6 with 32 GB, macOS 27.3. A 137 token
-prompt, 128 generated tokens, greedy sampling, median of five runs.
+Apple M6 with 32 GB, macOS 27.3. A 137 token prompt, 128 generated tokens, greedy
+sampling, median of five runs after a warm-up. llama.cpp is `llama-bench -p 128 -n 128`
+on the same file, with its Metal backend.
 
-| | prompt (tok/s) | generation (tok/s) |
+| model | | prompt (tok/s) | generation (tok/s) |
+| --- | --- | ---: | ---: |
+| Qwen2.5-7B-Instruct Q4_0 | temper | 199 | 31.1 |
+| | llama.cpp | 984 | 31.9 |
+| Qwen2.5-0.5B-Instruct Q4_0 | temper | 2451 | 267 |
+| | llama.cpp | 9512 | 313 |
+| Qwen2.5-0.5B-Instruct Q8_0 | temper | 2260 | 202 |
+| | llama.cpp | 8890 | 231 |
+| Qwen2.5-0.5B-Instruct f16 | temper | 2254 | 119 |
+| | llama.cpp | 7612 | 138 |
+
+Generation on the 7B model is at 98% of llama.cpp: at that size a token is
+limited by how fast the weights can be read, and both read them once. On the small
+model the fixed cost per token shows and temper is at 85%. Prompt processing is the
+weak spot, four to five times slower than llama.cpp, whose matrix-matrix kernel is
+far better than the one here.
+
+Quantization does not change the answers: perplexity on the first 40 windows of the
+WikiText-2 test set (`temper perplexity` against `llama-perplexity`, both with windows
+of 512 tokens):
+
+| model | temper | llama.cpp |
 | --- | ---: | ---: |
-| temper, CPU | 169 | 48 |
-| temper, Metal | 1930 | 121 |
-| llama.cpp, Metal | 7671 | 138 |
+| Qwen2.5-7B-Instruct Q4_0 (20 windows) | 7.8100 | 7.8102 |
+| Qwen2.5-0.5B-Instruct Q4_0 | 15.8792 | 15.8804 |
+| Qwen2.5-0.5B-Instruct Q8_0 | 14.2014 | 14.2089 |
+| Qwen2.5-0.5B-Instruct f16 | 14.1687 | 14.1762 |
 
-The llama.cpp numbers are `llama-bench -p 128 -n 128` on the same file. Generation
-is at 88% of llama.cpp; prompt processing is a quarter of it and is the next thing
-to work on. Quantized models and a larger model come with the next milestone, and
-a proper `temper bench` command later.
+### Which files work
+
+GGUF files whose tensors are all F32, F16, Q8_0 or Q4_0. Anything else is refused
+when the model is loaded, with the name of the tensor. Note that recent Q4_0 files
+are not always pure: the official Qwen2.5-7B Q4_0 stores `output.weight` as Q6_K. The
+numbers above use that file with the one tensor re-encoded:
+
+```bash
+llama-quantize --allow-requantize --output-tensor-type q8_0 in.gguf out.gguf Q4_0
+```
 
 The CPU backend is the reference the GPU kernels are tested against. It is written
 to be obviously correct, not fast.
