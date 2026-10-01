@@ -20,6 +20,11 @@ The quantized variants (<name>-q8_0, <name>-q4_0) store every matrix in a ggml b
 format. Their reference comes from transformers running on the weights decoded by
 the gguf package, so it checks our decoding and nothing else.
 
+tiny-chat/ is a model directory like the ones temper is pointed at: a GGUF with a
+chat template and the tokenizer.json next to it. Its vocabulary matches the tiny
+tokenizer fixture (made by make_tokenizer.py, which has to run first), so the whole
+path from a chat request to streamed text can be tested without a real model.
+
 quant-blocks.safetensors holds raw Q8_0 and Q4_0 blocks next to what the gguf
 package decodes them to, for a bit-for-bit comparison.
 
@@ -33,6 +38,8 @@ Usage: uv run tools/golden/make_golden.py [--out tests/fixtures]
 from __future__ import annotations
 
 import argparse
+import json
+import shutil
 from pathlib import Path
 
 import gguf
@@ -142,6 +149,7 @@ def write_gguf(
     arch: str,
     model: torch.nn.Module,
     qtype: gguf.GGMLQuantizationType | None = None,
+    chat: dict[str, int] | None = None,
 ) -> None:
     """With a qtype, matrices are stored quantized and the model is left holding
     the decoded values, so that what it computes next is the reference for them."""
@@ -158,6 +166,11 @@ def write_gguf(
     writer.add_rope_freq_base(config.rope_parameters["rope_theta"])
     writer.add_vocab_size(config.vocab_size)
     writer.add_file_type(gguf.LlamaFileType.ALL_F32)
+    if chat is not None:
+        writer.add_bos_token_id(chat["endoftext"])
+        writer.add_eos_token_id(chat["im_end"])
+        writer.add_add_bos_token(False)
+        writer.add_chat_template(CHATML)
 
     for name, param in model.state_dict().items():
         if name == "lm_head.weight" and config.tie_word_embeddings:
@@ -217,6 +230,39 @@ def write_golden(path: Path, model: torch.nn.Module) -> None:
     save_file(tensors, path)
 
 
+CHATML = (
+    "{% for message in messages %}"
+    "{{ '<|im_start|>' + message['role'] + '\\n' + message['content'] + '<|im_end|>\\n' }}"
+    "{% endfor %}"
+    "{% if add_generation_prompt %}{{ '<|im_start|>assistant\\n' }}{% endif %}"
+)
+
+
+def write_chat_model(out: Path) -> None:
+    """A random Qwen2 as large as the tiny tokenizer's vocabulary, with what a chat
+    needs in the metadata. The context is long so that a generation can be made to
+    last long enough to cancel it."""
+    tokenizer = out / "tiny-tokenizer.json"
+    vocab = json.loads(tokenizer.read_text())
+    special = {token["content"]: token["id"] for token in vocab["added_tokens"]}
+    size = len(vocab["model"]["vocab"])
+
+    config = Qwen2Config(
+        **{**COMMON, "vocab_size": size, "max_position_embeddings": 2048},
+        rms_norm_eps=1e-6,
+        rope_theta=1000000.0,
+        tie_word_embeddings=True,
+    )
+    model = Qwen2ForCausalLM(config).eval().to(torch.float32)
+    randomize(model)
+
+    directory = out / "tiny-chat"
+    directory.mkdir(exist_ok=True)
+    chat = {"endoftext": special["<|endoftext|>"], "im_end": special["<|im_end|>"]}
+    write_gguf(directory / "tiny-chat.gguf", "qwen2", model, chat=chat)
+    shutil.copyfile(tokenizer, directory / "tokenizer.json")
+
+
 def write_quant_blocks(path: Path) -> None:
     """Rows with very different ranges, an all-zero row and a few extreme values,
     quantized and decoded by the gguf package."""
@@ -262,6 +308,7 @@ def main() -> None:
             write_gguf(args.out / f"{name}-{suffix}.gguf", arch, quantized, qtype)
             write_golden(args.out / f"{name}-{suffix}.safetensors", quantized)
 
+    write_chat_model(args.out)
     write_quant_blocks(args.out / "quant-blocks.safetensors")
 
 
