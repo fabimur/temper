@@ -84,7 +84,7 @@ pub enum FinishReason {
     Stop,
     /// `max_tokens` was reached, or the context filled up.
     Length,
-    /// The callback asked to stop.
+    /// The caller asked to stop.
     Cancelled,
 }
 
@@ -124,6 +124,34 @@ pub fn generate<B: Backend, D: Detokenize>(
     session: &mut Session<B>,
     prompt: &[u32],
     params: &GenerateParams,
+    on_token: impl FnMut(&str) -> ControlFlow<()>,
+) -> Result<Generation> {
+    generate_until(
+        model,
+        backend,
+        detokenizer,
+        session,
+        prompt,
+        params,
+        &|| false,
+        on_token,
+    )
+}
+
+/// [`generate`], for callers that may lose interest before the first token.
+///
+/// `cancelled` is asked between the pieces of the prompt and before every token.
+/// Once it says yes the generation ends as [`FinishReason::Cancelled`], and
+/// whatever made it into the cache stays there for the next request to reuse.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_until<B: Backend, D: Detokenize>(
+    model: &Llama<B>,
+    backend: &B,
+    detokenizer: D,
+    session: &mut Session<B>,
+    prompt: &[u32],
+    params: &GenerateParams,
+    cancelled: &dyn Fn() -> bool,
     mut on_token: impl FnMut(&str) -> ControlFlow<()>,
 ) -> Result<Generation> {
     if prompt.is_empty() {
@@ -146,6 +174,17 @@ pub fn generate<B: Backend, D: Detokenize>(
     let started = Instant::now();
     let mut logits = Vec::new();
     for chunk in prompt[cached..].chunks(params.prefill_chunk.max(1)) {
+        if cancelled() {
+            return Ok(Generation {
+                text: String::new(),
+                prompt_tokens: prompt.len(),
+                cached_tokens: cached,
+                completion_tokens: 0,
+                finish_reason: FinishReason::Cancelled,
+                prefill: started.elapsed(),
+                decode: Duration::ZERO,
+            });
+        }
         logits = model.forward(backend, chunk, &mut session.cache)?;
         session.tokens.extend_from_slice(chunk);
     }
@@ -162,6 +201,9 @@ pub fn generate<B: Backend, D: Detokenize>(
     let finish_reason = loop {
         if completion_tokens >= params.max_tokens {
             break FinishReason::Length;
+        }
+        if cancelled() {
+            break FinishReason::Cancelled;
         }
         let token = sampler.sample(&logits, &session.tokens);
         if model.config().eos_ids.contains(&token) {

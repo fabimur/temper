@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use temper_backend_cpu::CpuBackend;
 use temper_core::DType;
 use temper_engine::error::EngineError;
-use temper_engine::generate::{FinishReason, GenerateParams, Generation, Session, generate, kv_capacity};
+use temper_engine::generate::{
+    FinishReason, GenerateParams, Generation, Session, generate, generate_until, kv_capacity,
+};
 use temper_engine::sampler::SamplerConfig;
 use temper_loader::gguf::GgufFile;
 use temper_loader::tokenizer::Tokenizer;
@@ -318,4 +320,51 @@ fn perplexity_of_a_random_model_is_about_the_vocabulary_size() {
     let limited = perplexity(&f.model, &CpuBackend::new(), &tokens, 16, Some(2), |_, _| {}).unwrap();
     assert_eq!((limited.windows, limited.tokens), (2, 14));
     assert!(perplexity(&f.model, &CpuBackend::new(), &tokens[..10], 16, None, |_, _| {}).is_err());
+}
+
+#[test]
+fn a_cancelled_prompt_stops_between_chunks_and_keeps_what_it_processed() {
+    use std::cell::Cell;
+
+    let f = load();
+    let mut session = Session::new(&f.model, &CpuBackend::new(), 64).unwrap();
+    let prompt: Vec<u32> = (0..40).collect();
+    let params = GenerateParams {
+        prefill_chunk: 16,
+        ..seeded(1, 8)
+    };
+
+    // Lets two chunks through and gives up before the third.
+    let asked = Cell::new(0);
+    let cancelled = || {
+        asked.set(asked.get() + 1);
+        asked.get() > 2
+    };
+    let tokenizer = f.tokenizer.clone();
+    let no_tokens = |_: &str| -> ControlFlow<()> { panic!("no token should be generated") };
+    let out = generate_until(
+        &f.model,
+        &CpuBackend::new(),
+        tokenizer,
+        &mut session,
+        &prompt,
+        &params,
+        &cancelled,
+        no_tokens,
+    )
+    .unwrap();
+    assert_eq!(out.finish_reason, FinishReason::Cancelled);
+    assert_eq!((out.completion_tokens, out.text.as_str()), (0, ""));
+    assert_eq!(session.tokens(), &prompt[..32]);
+
+    // The same prompt again only has to run what was left.
+    let out = run(&f, &mut session, &prompt, &params);
+    assert_eq!(out.cached_tokens, 32);
+    let fresh = run(
+        &f,
+        &mut Session::new(&f.model, &CpuBackend::new(), 64).unwrap(),
+        &prompt,
+        &params,
+    );
+    assert_eq!(out.text, fresh.text);
 }
