@@ -1,0 +1,26 @@
+[package]
+description = "OpenAI-compatible HTTP API for temper"
+edition.workspace = true
+license.workspace = true
+name = "temper-server"
+repository.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = "0.8.9"
+futures-core = "0.3.34"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+temper-engine = { path = "../engine" }
+temper-loader = { path = "../loader" }
+tokio = { version = "1.54.2", features = ["net", "rt-multi-thread", "sync"] }
+tracing = "0.1.45"
+
+[dev-dependencies]
+http-body-util = "0.1.5"
+temper-backend-cpu = { path = "../backend-cpu" }
+tokio = { version = "1.54.2", features = ["io-util", "macros", "time"] }
+tower = { version = "0.5.3", features = ["util"] }
