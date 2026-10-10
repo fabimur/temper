@@ -7,11 +7,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::Uri;
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Json, Router, middleware};
 use serde_json::{Value, json};
 use temper_engine::service::{Engine, Stats};
 use tokio::net::TcpListener;
 
+mod auth;
 mod completions;
 pub mod error;
 mod reply;
@@ -32,6 +33,8 @@ pub struct AppState {
     /// When the server started, in seconds since the epoch.
     created: u64,
     requests: Arc<AtomicU64>,
+    /// If set, requests to the API have to carry it.
+    api_key: Option<Arc<str>>,
 }
 
 impl AppState {
@@ -41,7 +44,18 @@ impl AppState {
             model: model.into(),
             created: unix_seconds(),
             requests: Arc::default(),
+            api_key: None,
         }
+    }
+
+    /// Requires this key on everything under `/v1`. An empty key means no key.
+    pub fn with_api_key(mut self, key: Option<&str>) -> Self {
+        self.api_key = key.filter(|key| !key.is_empty()).map(Arc::from);
+        self
+    }
+
+    fn api_key(&self) -> Option<&str> {
+        self.api_key.as_deref()
     }
 
     pub fn engine(&self) -> &Engine {
@@ -91,7 +105,9 @@ pub fn router(state: AppState) -> Router {
         .route("/chat/completions", post(completions::chat))
         .route("/completions", post(completions::text))
         .route("/models", get(list_models))
-        .route("/models/{id}", get(get_model));
+        .route("/models/{id}", get(get_model))
+        // Health checks and paths that do not exist are answered without a key.
+        .route_layer(middleware::from_fn_with_state(state.clone(), auth::require_key));
     Router::new()
         .nest("/v1", api)
         .route("/health", get(health))

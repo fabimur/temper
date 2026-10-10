@@ -35,6 +35,16 @@ impl ApiError {
         )
     }
 
+    /// 401: no API key, or the wrong one.
+    pub fn unauthorized(message: impl Into<String>) -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "invalid_request_error",
+            "invalid_api_key",
+            message,
+        )
+    }
+
     /// 404: a model this server does not have.
     pub fn model_not_found(model: &str) -> Self {
         let message = format!("the model `{model}` does not exist");
