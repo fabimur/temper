@@ -15,6 +15,7 @@ use tokio::net::TcpListener;
 mod auth;
 mod completions;
 pub mod error;
+mod metrics;
 mod reply;
 mod types;
 
@@ -111,6 +112,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .nest("/v1", api)
         .route("/health", get(health))
+        .route("/metrics", get(metrics::metrics))
         .fallback(|uri: Uri| async move { ApiError::no_such_route(uri.path()) })
         .method_not_allowed_fallback(|| async { ApiError::method_not_allowed() })
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
