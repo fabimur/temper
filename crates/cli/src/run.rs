@@ -2,7 +2,7 @@
 
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::ops::ControlFlow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
@@ -13,11 +13,12 @@ use temper_engine::sampler::SamplerConfig;
 use temper_loader::chat::Message;
 
 use crate::backend::{BackendKind, DEFAULT_BACKEND, with_backend};
+use crate::cache;
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// Path to a .gguf model
-    model: PathBuf,
+    /// A .gguf file, or a model fetched with `temper pull`
+    model: String,
 
     /// What runs the model
     #[arg(short, long, value_enum, default_value = DEFAULT_BACKEND)]
@@ -88,13 +89,14 @@ impl Args {
 }
 
 pub fn run(args: &Args) -> Result<()> {
-    with_backend!(args.backend, chat, args)
+    let model = cache::resolve_model(&args.model)?;
+    with_backend!(args.backend, chat, args, &model)
 }
 
-fn chat<B: Backend>(backend: &B, args: &Args) -> Result<()> {
+fn chat<B: Backend>(backend: &B, args: &Args, model: &Path) -> Result<()> {
     let started = Instant::now();
-    let loaded = LoadedModel::load(backend, &args.model, args.tokenizer.as_deref())
-        .with_context(|| format!("failed to load {}", args.model.display()))?;
+    let loaded = LoadedModel::load(backend, model, args.tokenizer.as_deref())
+        .with_context(|| format!("failed to load {}", model.display()))?;
     let config = loaded.model.config();
 
     let capacity = kv_capacity(config, args.kv_memory * 1024 * 1024, backend.activation_dtype());

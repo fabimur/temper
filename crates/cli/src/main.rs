@@ -4,9 +4,12 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 mod backend;
+mod cache;
+mod config;
 mod inspect;
 mod perplexity;
 mod run;
+mod serve;
 
 #[derive(Parser)]
 #[command(name = "temper", version, about = "LLM inference on Apple Silicon")]
@@ -19,6 +22,8 @@ struct Cli {
 enum Command {
     /// Chat with a model in the terminal
     Run(run::Args),
+    /// Serve a model over an OpenAI-compatible HTTP API
+    Serve(serve::Args),
     /// Measure how well a model predicts a text, the way llama.cpp does
     Perplexity(perplexity::Args),
     /// Print the metadata and tensors of a GGUF file
@@ -35,6 +40,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Command::Run(args) => run::run(&args),
+        Command::Serve(args) => serve::run(&args),
         Command::Perplexity(args) => perplexity::run(&args),
         Command::Inspect { file, no_tensors } => inspect::run(&file, !no_tensors),
     };

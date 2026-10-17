@@ -1,6 +1,7 @@
 //! Choosing what runs the model.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum BackendKind {
     /// Reference implementation, runs anywhere
     Cpu,
@@ -8,7 +9,22 @@ pub enum BackendKind {
     Metal,
 }
 
-pub const DEFAULT_BACKEND: &str = if cfg!(target_os = "macos") { "metal" } else { "cpu" };
+pub const DEFAULT_BACKEND: &str = BackendKind::DEFAULT.name();
+
+impl BackendKind {
+    pub const DEFAULT: Self = if cfg!(target_os = "macos") {
+        Self::Metal
+    } else {
+        Self::Cpu
+    };
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::Metal => "metal",
+        }
+    }
+}
 
 /// Calls a function that is generic over the backend with the backend that was
 /// asked for: `with_backend!(kind, function, args...)` runs
