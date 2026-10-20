@@ -8,6 +8,7 @@ mod cache;
 mod config;
 mod inspect;
 mod perplexity;
+mod pull;
 mod run;
 mod serve;
 
@@ -22,6 +23,8 @@ struct Cli {
 enum Command {
     /// Chat with a model in the terminal
     Run(run::Args),
+    /// Download a model from the Hugging Face Hub
+    Pull(pull::Args),
     /// Serve a model over an OpenAI-compatible HTTP API
     Serve(serve::Args),
     /// Measure how well a model predicts a text, the way llama.cpp does
@@ -41,6 +44,7 @@ fn main() -> ExitCode {
     let result = match cli.command {
         Command::Run(args) => run::run(&args),
         Command::Serve(args) => serve::run(&args),
+        Command::Pull(args) => pull::run(&args),
         Command::Perplexity(args) => perplexity::run(&args),
         Command::Inspect { file, no_tensors } => inspect::run(&file, !no_tensors),
     };
