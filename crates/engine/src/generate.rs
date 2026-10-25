@@ -65,6 +65,9 @@ pub struct GenerateParams {
     /// take rows x heads x context of memory, which for a whole 4k prompt at once
     /// is gigabytes; in pieces it stays small and the result is the same.
     pub prefill_chunk: usize,
+    /// Keep going after an end-of-turn token, for benchmarks that need a fixed
+    /// number of tokens. What comes after it is not meant to be read.
+    pub ignore_eos: bool,
 }
 
 impl Default for GenerateParams {
@@ -74,6 +77,7 @@ impl Default for GenerateParams {
             sampler: SamplerConfig::default(),
             stop: Vec::new(),
             prefill_chunk: 512,
+            ignore_eos: false,
         }
     }
 }
@@ -206,7 +210,7 @@ pub fn generate_until<B: Backend, D: Detokenize>(
             break FinishReason::Cancelled;
         }
         let token = sampler.sample(&logits, &session.tokens);
-        if model.config().eos_ids.contains(&token) {
+        if !params.ignore_eos && model.config().eos_ids.contains(&token) {
             break FinishReason::Stop;
         }
         completion_tokens += 1;

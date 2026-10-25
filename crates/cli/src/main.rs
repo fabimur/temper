@@ -4,6 +4,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 mod backend;
+mod bench;
 mod cache;
 mod config;
 mod inspect;
@@ -27,6 +28,8 @@ enum Command {
     Pull(pull::Args),
     /// Serve a model over an OpenAI-compatible HTTP API
     Serve(serve::Args),
+    /// Time a model on fixed prompts and print the results as JSON
+    Bench(bench::Args),
     /// Measure how well a model predicts a text, the way llama.cpp does
     Perplexity(perplexity::Args),
     /// Print the metadata and tensors of a GGUF file
@@ -45,6 +48,7 @@ fn main() -> ExitCode {
         Command::Run(args) => run::run(&args),
         Command::Serve(args) => serve::run(&args),
         Command::Pull(args) => pull::run(&args),
+        Command::Bench(args) => bench::run(&args),
         Command::Perplexity(args) => perplexity::run(&args),
         Command::Inspect { file, no_tensors } => inspect::run(&file, !no_tensors),
     };

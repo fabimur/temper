@@ -1,0 +1,20 @@
+# The cases `temper bench` runs. Each one is a user message and a number of
+# tokens to generate; prompts are relative to this file.
+#
+# Token counts depend on the tokenizer. With Qwen2.5 the short prompt is 137
+# tokens and the long one 4083, chat template included.
+
+[[case]]
+max_tokens = 128
+name = "128 in, 128 out"
+prompt = "prompts/short.txt"
+
+[[case]]
+max_tokens = 128
+name = "4k in, 128 out"
+prompt = "prompts/long.txt"
+
+[[case]]
+max_tokens = 1024
+name = "128 in, 1k out"
+prompt = "prompts/short.txt"
