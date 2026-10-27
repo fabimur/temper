@@ -115,40 +115,83 @@ kernel void matmul(const device half* x [[buffer(0)]],
 //
 // The group walks the input dimension 32 elements at a time. For each step its 128
 // threads first copy the two blocks involved (32 rows of input, 32 rows of weight)
-// into threadgroup memory, a short run of neighbouring elements each, so device
-// memory is read in long contiguous runs and every element that is read gets
-// used many times. Then each of the four SIMD groups multiplies its eight rows
-// against all 32 outputs with the 8x8 matrix operations, summing in float.
+// into threadgroup memory, eight neighbouring elements each, so device memory is
+// read in long contiguous runs and every element that is read gets used 32 times.
+// Then each of the four SIMD groups multiplies its eight rows against all 32
+// outputs with the 8x8 matrix operations, summing in float.
+//
+// A step of 32 is also one block of ggml's quantized formats (see below), so a
+// quantized weight is decoded right where it is copied: Q8_0 and Q4_0 weights go
+// from the file to threadgroup memory without ever being floats in between.
 //
 // Needs in_dim to be a multiple of 32 and rows and out_dim multiples of 8; blocks
 // that stick out past the end repeat the last row or output and are not stored.
 // groups: (output column / 32, row / 32), 128 threads each
-#define STAGE_ROWS 32
-#define STAGE_COLS 32
-#define STAGE_K 32
+#define STAGE 32
 
-kernel void matmul_tiles(const device half* x [[buffer(0)]],
-                         const device half* w [[buffer(1)]],
-                         device half* out [[buffer(2)]],
-                         constant MatmulParams& p [[buffer(3)]],
-                         uint2 group [[threadgroup_position_in_grid]],
-                         ushort tid [[thread_index_in_threadgroup]],
-                         ushort sg [[simdgroup_index_in_threadgroup]]) {
-    threadgroup half a_s[STAGE_ROWS * STAGE_K];     // [row][k]
-    threadgroup half b_s[STAGE_COLS * STAGE_K];     // [output][k]
-    threadgroup float c_s[STAGE_ROWS * STAGE_COLS]; // [row][output], for the result
+// The three kinds of weight. stage() copies weights seg..seg + 8 of the block
+// that starts at input i of an output row.
+struct HalfWeights {
+    const device half* w;
+    uint in_dim;
 
-    uint n0 = STAGE_ROWS * group.y;
-    uint o0 = STAGE_COLS * group.x;
-    // This thread's share of each copy: a run of elements of one row.
-    uint a_line = tid / 4;
-    uint a_seg = 8 * (tid % 4);
-    uint b_line = tid / 4;
-    uint b_seg = 8 * (tid % 4);
-    const device half* x_src = x + (ulong)min(n0 + a_line, p.rows - 1) * p.in_dim + a_seg;
-    const device half* w_src = w + (ulong)min(o0 + b_line, p.out_dim - 1) * p.in_dim + b_seg;
-    threadgroup half* a_dst = a_s + a_line * STAGE_K + a_seg;
-    threadgroup half* b_dst = b_s + b_line * STAGE_K + b_seg;
+    void stage(threadgroup half* dst, uint row, uint i, uint seg) const {
+        const device half* src = w + (ulong)row * in_dim + i + seg;
+        *(threadgroup packed_half4*)(dst) = *(const device packed_half4*)(src);
+        *(threadgroup packed_half4*)(dst + 4) = *(const device packed_half4*)(src + 4);
+    }
+};
+
+struct Q8Weights {
+    const device uchar* w;
+    uint in_dim;
+
+    void stage(threadgroup half* dst, uint row, uint i, uint seg) const {
+        const device uchar* block = w + ((ulong)row * (in_dim / 32) + i / 32) * 34;
+        float scale = float(*(const device half*)block);
+        const device uchar* q = block + 2 + seg;
+        *(threadgroup packed_half4*)(dst) = half4(float4(*(const device packed_char4*)(q)) * scale);
+        *(threadgroup packed_half4*)(dst + 4) = half4(float4(*(const device packed_char4*)(q + 4)) * scale);
+    }
+};
+
+struct Q4Weights {
+    const device uchar* w;
+    uint in_dim;
+
+    void stage(threadgroup half* dst, uint row, uint i, uint seg) const {
+        const device uchar* block = w + ((ulong)row * (in_dim / 32) + i / 32) * 18;
+        float scale = float(*(const device half*)block);
+        // Weights 0..15 are the low nibbles of the 16 bytes, 16..31 the high ones.
+        const device uchar* q = block + 2 + (seg & 15);
+        uint shift = seg < 16 ? 0 : 4;
+        uint4 a = (uint4(*(const device packed_uchar4*)(q)) >> shift) & 0x0F;
+        uint4 b = (uint4(*(const device packed_uchar4*)(q + 4)) >> shift) & 0x0F;
+        *(threadgroup packed_half4*)(dst) = half4((float4(a) - 8.0f) * scale);
+        *(threadgroup packed_half4*)(dst + 4) = half4((float4(b) - 8.0f) * scale);
+    }
+};
+
+template <typename Weights>
+static inline void matmul_tiles_impl(const device half* x,
+                                     Weights weights,
+                                     device half* out,
+                                     constant MatmulParams& p,
+                                     uint2 group,
+                                     ushort tid,
+                                     ushort sg,
+                                     threadgroup half* a_s,    // [row][k]
+                                     threadgroup half* b_s,    // [output][k]
+                                     threadgroup float* c_s) { // [row][output], for the result
+    uint n0 = STAGE * group.y;
+    uint o0 = STAGE * group.x;
+    // This thread's share of each copy: eight elements of one row.
+    uint line = tid / 4;
+    uint seg = 8 * (tid % 4);
+    const device half* x_src = x + (ulong)min(n0 + line, p.rows - 1) * p.in_dim + seg;
+    uint w_row = min(o0 + line, p.out_dim - 1);
+    threadgroup half* a_dst = a_s + line * STAGE + seg;
+    threadgroup half* b_dst = b_s + line * STAGE + seg;
 
     simdgroup_float8x8 acc0 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
     simdgroup_float8x8 acc1 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
@@ -157,23 +200,22 @@ kernel void matmul_tiles(const device half* x [[buffer(0)]],
     simdgroup_half8x8 a;
     simdgroup_half8x8 b;
 
-    for (uint i = 0; i < p.in_dim; i += STAGE_K) {
-        *(threadgroup packed_half4*)(a_dst + 0) = *(const device packed_half4*)(x_src + i + 0);
+    for (uint i = 0; i < p.in_dim; i += STAGE) {
+        *(threadgroup packed_half4*)(a_dst) = *(const device packed_half4*)(x_src + i);
         *(threadgroup packed_half4*)(a_dst + 4) = *(const device packed_half4*)(x_src + i + 4);
-        *(threadgroup packed_half4*)(b_dst + 0) = *(const device packed_half4*)(w_src + i + 0);
-        *(threadgroup packed_half4*)(b_dst + 4) = *(const device packed_half4*)(w_src + i + 4);
+        weights.stage(b_dst, w_row, i, seg);
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        for (uint k = 0; k < STAGE_K; k += 8) {
-            simdgroup_load(a, a_s, STAGE_K, ulong2(k, 8 * sg));
+        for (uint k = 0; k < STAGE; k += 8) {
+            simdgroup_load(a, a_s, STAGE, ulong2(k, 8 * sg));
             // b_s is [output][k]; loaded transposed it is the [k][output] block.
-            simdgroup_load(b, b_s, STAGE_K, ulong2(k, 0), true);
+            simdgroup_load(b, b_s, STAGE, ulong2(k, 0), true);
             simdgroup_multiply_accumulate(acc0, a, b, acc0);
-            simdgroup_load(b, b_s, STAGE_K, ulong2(k, 8), true);
+            simdgroup_load(b, b_s, STAGE, ulong2(k, 8), true);
             simdgroup_multiply_accumulate(acc1, a, b, acc1);
-            simdgroup_load(b, b_s, STAGE_K, ulong2(k, 16), true);
+            simdgroup_load(b, b_s, STAGE, ulong2(k, 16), true);
             simdgroup_multiply_accumulate(acc2, a, b, acc2);
-            simdgroup_load(b, b_s, STAGE_K, ulong2(k, 24), true);
+            simdgroup_load(b, b_s, STAGE, ulong2(k, 24), true);
             simdgroup_multiply_accumulate(acc3, a, b, acc3);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -181,21 +223,38 @@ kernel void matmul_tiles(const device half* x [[buffer(0)]],
 
     // The sums go through threadgroup memory to be rounded to half: thread t of
     // a row writes the outputs t, t + 4, ... of it.
-    simdgroup_store(acc0, c_s, STAGE_COLS, ulong2(0, 8 * sg));
-    simdgroup_store(acc1, c_s, STAGE_COLS, ulong2(8, 8 * sg));
-    simdgroup_store(acc2, c_s, STAGE_COLS, ulong2(16, 8 * sg));
-    simdgroup_store(acc3, c_s, STAGE_COLS, ulong2(24, 8 * sg));
+    simdgroup_store(acc0, c_s, STAGE, ulong2(0, 8 * sg));
+    simdgroup_store(acc1, c_s, STAGE, ulong2(8, 8 * sg));
+    simdgroup_store(acc2, c_s, STAGE, ulong2(16, 8 * sg));
+    simdgroup_store(acc3, c_s, STAGE, ulong2(24, 8 * sg));
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    uint row = tid / 4;
-    if (n0 + row < p.rows) {
-        for (uint c = 4 * (tid % 4); c < STAGE_COLS; c += 16) {
+    if (n0 + line < p.rows) {
+        for (uint c = 4 * (tid % 4); c < STAGE; c += 16) {
             if (o0 + c < p.out_dim) {
-                device half* dst = out + (ulong)(n0 + row) * p.out_dim + o0 + c;
-                *(device packed_half4*)(dst) = half4(*(threadgroup packed_float4*)(c_s + row * STAGE_COLS + c));
+                device half* dst = out + (ulong)(n0 + line) * p.out_dim + o0 + c;
+                *(device packed_half4*)(dst) = half4(*(threadgroup packed_float4*)(c_s + line * STAGE + c));
             }
         }
     }
 }
+
+#define MATMUL_TILES(NAME, W_TYPE, WEIGHTS)                                      \
+    kernel void NAME(const device half* x [[buffer(0)]],                         \
+                     const device W_TYPE* w [[buffer(1)]],                       \
+                     device half* out [[buffer(2)]],                             \
+                     constant MatmulParams& p [[buffer(3)]],                     \
+                     uint2 group [[threadgroup_position_in_grid]],               \
+                     ushort tid [[thread_index_in_threadgroup]],                 \
+                     ushort sg [[simdgroup_index_in_threadgroup]]) {             \
+        threadgroup half a_s[STAGE * STAGE];                                     \
+        threadgroup half b_s[STAGE * STAGE];                                     \
+        threadgroup float c_s[STAGE * STAGE];                                    \
+        matmul_tiles_impl(x, WEIGHTS{w, p.in_dim}, out, p, group, tid, sg, a_s, b_s, c_s); \
+    }
+
+MATMUL_TILES(matmul_tiles, half, HalfWeights)
+MATMUL_TILES(matmul_tiles_q8_0, uchar, Q8Weights)
+MATMUL_TILES(matmul_tiles_q4_0, uchar, Q4Weights)
 
 // out[n, o] += bias[o], for the rows matmul_tiles produced.
 // grid: (output column, row)

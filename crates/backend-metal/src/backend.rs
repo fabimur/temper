@@ -756,11 +756,12 @@ impl MetalBackend {
         bias: Option<&MetalTensor>,
     ) -> Result<MetalTensor> {
         expect(op, x, DType::F16)?;
-        // One row at a time, the weight is used in whatever format the file has it.
-        let row_kernel = match w.dtype {
-            DType::F16 => Kernel::Matmul,
-            DType::Q8_0 => Kernel::MatmulQ8,
-            DType::Q4_0 => Kernel::MatmulQ4,
+        // The weight is used in whatever format the file has it: one kernel for
+        // single rows and one for blocks of them, per format.
+        let (row_kernel, tile_kernel) = match w.dtype {
+            DType::F16 => (Kernel::Matmul, Kernel::MatmulTiles),
+            DType::Q8_0 => (Kernel::MatmulQ8, Kernel::MatmulTilesQ8),
+            DType::Q4_0 => (Kernel::MatmulQ4, Kernel::MatmulTilesQ4),
             DType::F32 => {
                 return Err(Error::UnsupportedDType {
                     op,
@@ -787,26 +788,16 @@ impl MetalBackend {
 
         // Whole blocks of eight rows go through the tiled kernel, when the weight
         // has a shape it can handle. A single row never does.
-        let tiles = self.context.pipeline(Kernel::MatmulTiles);
+        let tiles = self.context.pipeline(tile_kernel);
         let tiled = if w.cols.is_multiple_of(STAGE) && w.rows.is_multiple_of(TILE) && tiles.fits(STAGE_THREADS) {
             x.rows / TILE * TILE
         } else {
             0
         };
         if tiled > 0 {
-            // The tiled kernel wants f16. Decoding a quantized weight for it costs
-            // one pass over the weight, which a prompt's worth of rows pays back
-            // many times; the decoded copy is a pooled temporary.
-            let decoded;
-            let weight = if w.dtype.is_quantized() {
-                decoded = self.dequantize(op, w, None)?;
-                &decoded
-            } else {
-                w
-            };
             let groups = [w.rows.div_ceil(STAGE), tiled.div_ceil(STAGE), 1];
-            let buffers = [bind(x), bind(weight), bind(&out)];
-            self.encode(Kernel::MatmulTiles, &buffers, &params, groups, Some(STAGE_THREADS))?;
+            let buffers = [bind(x), bind(w), bind(&out)];
+            self.encode(tile_kernel, &buffers, &params, groups, Some(STAGE_THREADS))?;
             if let Some(bias) = bias {
                 self.run(Kernel::AddBias, &[bind(bias), bind(&out)], &params, [w.rows, tiled, 1])?;
             }

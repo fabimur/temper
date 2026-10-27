@@ -55,6 +55,8 @@ pub(crate) enum Kernel {
     RmsNorm,
     Matmul,
     MatmulTiles,
+    MatmulTilesQ8,
+    MatmulTilesQ4,
     AddBias,
     DequantQ8,
     DequantQ4,
@@ -71,11 +73,13 @@ pub(crate) enum Kernel {
 }
 
 impl Kernel {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 19] = [
         Self::Embed,
         Self::RmsNorm,
         Self::Matmul,
         Self::MatmulTiles,
+        Self::MatmulTilesQ8,
+        Self::MatmulTilesQ4,
         Self::AddBias,
         Self::DequantQ8,
         Self::DequantQ4,
@@ -97,6 +101,8 @@ impl Kernel {
             Self::RmsNorm => "rms_norm",
             Self::Matmul => "matmul",
             Self::MatmulTiles => "matmul_tiles",
+            Self::MatmulTilesQ8 => "matmul_tiles_q8_0",
+            Self::MatmulTilesQ4 => "matmul_tiles_q4_0",
             Self::AddBias => "add_bias",
             Self::DequantQ8 => "dequant_q8_0",
             Self::DequantQ4 => "dequant_q4_0",
