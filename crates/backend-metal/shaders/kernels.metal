@@ -479,7 +479,7 @@ kernel void attn_scores(const device half* q [[buffer(0)]],
     float4 acc = float4(0.0f);
     uint i = 0;
     for (; i + 4 <= p.head_dim; i += 4) {
-        acc += float4(qr[i], qr[i + 1], qr[i + 2], qr[i + 3]) * float4(kr[i], kr[i + 1], kr[i + 2], kr[i + 3]);
+        acc += float4(*(const device packed_half4*)(qr + i)) * float4(*(const device packed_half4*)(kr + i));
     }
     float sum = acc.x + acc.y + acc.z + acc.w;
     for (; i < p.head_dim; i++) {
@@ -514,9 +514,11 @@ kernel void attn_softmax(device float* scores [[buffer(0)]],
     }
 }
 
-// One SIMD group per output element, the lanes sharing the sum over positions.
-// For decoding: a single row over a long context is one long sum per element.
-// groups: (element of the head, head, row)
+// One SIMD group per eight output elements, the lanes sharing the sum over
+// positions. For decoding: a single row over a long context is one long sum per
+// element, and taking eight neighbours at once reads each row of the value cache
+// in runs instead of one element at a time. Needs head_dim to be a multiple of 8.
+// groups: (element of the head / 8, head, row)
 kernel void attn_out(const device float* scores [[buffer(0)]],
                      const device half* v [[buffer(1)]],
                      device half* out [[buffer(2)]],
@@ -526,22 +528,52 @@ kernel void attn_out(const device float* scores [[buffer(0)]],
                      ushort lanes [[threads_per_simdgroup]]) {
     uint kv_head = group.y / (p.n_heads / p.n_kv_heads);
     const device float* s = scores + ((ulong)group.z * p.n_heads + group.y) * p.total;
-    const device half* vc = v + (ulong)kv_head * p.head_dim + group.x;
+    const device half* vc = v + (ulong)kv_head * p.head_dim + 8 * group.x;
     ulong stride = (ulong)p.n_kv_heads * p.head_dim;
     uint n = p.pos + group.z + 1;
-    float sum = 0.0f;
+    float4 lo = float4(0.0f);
+    float4 hi = float4(0.0f);
     for (uint t = lane; t < n; t += lanes) {
-        sum += s[t] * float(vc[t * stride]);
+        const device half* row = vc + t * stride;
+        lo += s[t] * float4(*(const device packed_half4*)(row));
+        hi += s[t] * float4(*(const device packed_half4*)(row + 4));
     }
-    sum = simd_sum(sum);
+    lo = simd_sum(lo);
+    hi = simd_sum(hi);
     if (lane == 0) {
-        out[((ulong)group.z * p.n_heads + group.y) * p.head_dim + group.x] = half(sum);
+        device half* dst = out + ((ulong)group.z * p.n_heads + group.y) * p.head_dim + 8 * group.x;
+        *(device packed_half4*)(dst) = half4(lo);
+        *(device packed_half4*)(dst + 4) = half4(hi);
     }
 }
 
-// The same sum with one thread per output element. With many query rows there
-// are enough elements to fill the GPU without splitting each sum, and this is
-// several times faster than attn_out there.
+// The same sum with one thread per eight output elements. With many query rows
+// there are enough of those to fill the GPU without splitting each sum, and
+// this is several times faster than attn_out there.
+// grid: (element of the head / 8, head, row)
+kernel void attn_out_wide(const device float* scores [[buffer(0)]],
+                          const device half* v [[buffer(1)]],
+                          device half* out [[buffer(2)]],
+                          constant AttnParams& p [[buffer(3)]],
+                          uint3 gid [[thread_position_in_grid]]) {
+    uint kv_head = gid.y / (p.n_heads / p.n_kv_heads);
+    const device float* s = scores + ((ulong)gid.z * p.n_heads + gid.y) * p.total;
+    const device half* vc = v + (ulong)kv_head * p.head_dim + 8 * gid.x;
+    ulong stride = (ulong)p.n_kv_heads * p.head_dim;
+    uint n = p.pos + gid.z + 1;
+    float4 lo = float4(0.0f);
+    float4 hi = float4(0.0f);
+    for (uint t = 0; t < n; t++) {
+        const device half* row = vc + t * stride;
+        lo += s[t] * float4(*(const device packed_half4*)(row));
+        hi += s[t] * float4(*(const device packed_half4*)(row + 4));
+    }
+    device half* dst = out + ((ulong)gid.z * p.n_heads + gid.y) * p.head_dim + 8 * gid.x;
+    *(device packed_half4*)(dst) = half4(lo);
+    *(device packed_half4*)(dst + 4) = half4(hi);
+}
+
+// One thread per output element, for heads whose size is not a multiple of 8.
 // grid: (element of the head, head, row)
 kernel void attn_out_rows(const device float* scores [[buffer(0)]],
                      const device half* v [[buffer(1)]],

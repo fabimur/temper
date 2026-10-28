@@ -69,11 +69,12 @@ pub(crate) enum Kernel {
     AttnScores,
     AttnSoftmax,
     AttnOut,
+    AttnOutWide,
     AttnOutRows,
 }
 
 impl Kernel {
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 20] = [
         Self::Embed,
         Self::RmsNorm,
         Self::Matmul,
@@ -92,6 +93,7 @@ impl Kernel {
         Self::AttnScores,
         Self::AttnSoftmax,
         Self::AttnOut,
+        Self::AttnOutWide,
         Self::AttnOutRows,
     ];
 
@@ -115,6 +117,7 @@ impl Kernel {
             Self::AttnScores => "attn_scores",
             Self::AttnSoftmax => "attn_softmax",
             Self::AttnOut => "attn_out",
+            Self::AttnOutWide => "attn_out_wide",
             Self::AttnOutRows => "attn_out_rows",
         }
     }

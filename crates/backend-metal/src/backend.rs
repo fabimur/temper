@@ -713,14 +713,16 @@ impl Backend for MetalBackend {
             [total, n_heads, q.rows],
         )?;
         self.run_groups(Kernel::AttnSoftmax, &[scores_bound], &p, [n_heads, q.rows, 1])?;
+        // Eight output elements at a time, so the value cache is read in runs.
         // Splitting each sum over a SIMD group pays off for a few rows over a long
         // context; a prompt has enough rows to keep the GPU busy with a thread each.
         let out_buffers = [scores_bound, bind(v_cache), bind(&out)];
-        let out_grid = [head_dim, n_heads, q.rows];
-        if q.rows < TILE {
-            self.run_groups(Kernel::AttnOut, &out_buffers, &p, out_grid)?;
+        if !head_dim.is_multiple_of(8) {
+            self.run(Kernel::AttnOutRows, &out_buffers, &p, [head_dim, n_heads, q.rows])?;
+        } else if q.rows < TILE {
+            self.run_groups(Kernel::AttnOut, &out_buffers, &p, [head_dim / 8, n_heads, q.rows])?;
         } else {
-            self.run(Kernel::AttnOutRows, &out_buffers, &p, out_grid)?;
+            self.run(Kernel::AttnOutWide, &out_buffers, &p, [head_dim / 8, n_heads, q.rows])?;
         }
         self.pool.give(scores);
         Ok(out)
