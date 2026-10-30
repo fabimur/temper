@@ -1,0 +1,191 @@
+{
+  "model": "qwen2.5-7b-instruct",
+  "file": "qwen2.5-7b-instruct-q4_0-temper.gguf",
+  "system": {
+    "chip": "Apple M6",
+    "memory_gb": 32,
+    "os": "macOS 27.3"
+  },
+  "warmup": 1,
+  "runs": 5,
+  "temper": {
+    "version": "0.4.0",
+    "backend": "metal"
+  },
+  "mlx": {
+    "model": "mlx-community/Qwen2.5-7B-Instruct-4bit"
+  },
+  "cases": [
+    {
+      "name": "128 in, 128 out",
+      "prompt_tokens": 137,
+      "generated_tokens": 128,
+      "temper": {
+        "ttft_ms": {
+          "median": 534.23,
+          "min": 530.28,
+          "max": 536.81
+        },
+        "prompt_tokens_per_second": {
+          "median": 256.54,
+          "min": 255.3,
+          "max": 258.45
+        },
+        "generation_tokens_per_second": {
+          "median": 30.6,
+          "min": 30.42,
+          "max": 30.79
+        }
+      },
+      "llama.cpp": {
+        "ttft_ms": {
+          "median": 264.17,
+          "min": 263.08,
+          "max": 265.2
+        },
+        "prompt_tokens_per_second": {
+          "median": 592.52,
+          "min": 589.88,
+          "max": 595.31
+        },
+        "generation_tokens_per_second": {
+          "median": 30.35,
+          "min": 28.77,
+          "max": 31.49
+        }
+      },
+      "mlx": {
+        "ttft_ms": {
+          "median": 188.29,
+          "min": 187.41,
+          "max": 189.59
+        },
+        "prompt_tokens_per_second": {
+          "median": 857.03,
+          "min": 850.14,
+          "max": 861.82
+        },
+        "generation_tokens_per_second": {
+          "median": 35.16,
+          "min": 33.66,
+          "max": 35.43
+        }
+      }
+    },
+    {
+      "name": "4k in, 128 out",
+      "prompt_tokens": 4083,
+      "generated_tokens": 128,
+      "temper": {
+        "ttft_ms": {
+          "median": 16837.38,
+          "min": 16518.68,
+          "max": 17710.65
+        },
+        "prompt_tokens_per_second": {
+          "median": 242.5,
+          "min": 230.54,
+          "max": 247.18
+        },
+        "generation_tokens_per_second": {
+          "median": 25.07,
+          "min": 22.56,
+          "max": 25.84
+        }
+      },
+      "llama.cpp": {
+        "ttft_ms": {
+          "median": 4717.88,
+          "min": 4713.82,
+          "max": 4728.01
+        },
+        "prompt_tokens_per_second": {
+          "median": 871.74,
+          "min": 869.86,
+          "max": 872.5
+        },
+        "generation_tokens_per_second": {
+          "median": 29.29,
+          "min": 26.44,
+          "max": 29.54
+        }
+      },
+      "mlx": {
+        "ttft_ms": {
+          "median": 4627.91,
+          "min": 4597.39,
+          "max": 4729.16
+        },
+        "prompt_tokens_per_second": {
+          "median": 888.83,
+          "min": 869.66,
+          "max": 894.78
+        },
+        "generation_tokens_per_second": {
+          "median": 29.21,
+          "min": 28.21,
+          "max": 29.72
+        }
+      }
+    },
+    {
+      "name": "128 in, 1k out",
+      "prompt_tokens": 137,
+      "generated_tokens": 1024,
+      "temper": {
+        "ttft_ms": {
+          "median": 545.21,
+          "min": 537.49,
+          "max": 558.28
+        },
+        "prompt_tokens_per_second": {
+          "median": 251.37,
+          "min": 245.49,
+          "max": 254.98
+        },
+        "generation_tokens_per_second": {
+          "median": 29.33,
+          "min": 28.3,
+          "max": 29.81
+        }
+      },
+      "llama.cpp": {
+        "ttft_ms": {
+          "median": 281.35,
+          "min": 278.62,
+          "max": 284.56
+        },
+        "prompt_tokens_per_second": {
+          "median": 561.05,
+          "min": 553.77,
+          "max": 567.4
+        },
+        "generation_tokens_per_second": {
+          "median": 26.91,
+          "min": 26.77,
+          "max": 28.09
+        }
+      },
+      "mlx": {
+        "ttft_ms": {
+          "median": 212.62,
+          "min": 208.64,
+          "max": 214.28
+        },
+        "prompt_tokens_per_second": {
+          "median": 766.36,
+          "min": 759.3,
+          "max": 783.81
+        },
+        "generation_tokens_per_second": {
+          "median": 29.54,
+          "min": 29.2,
+          "max": 31.26
+        }
+      }
+    }
+  ],
+  "llama.cpp": {
+    "build": "1579b0254"
+  }
+}
