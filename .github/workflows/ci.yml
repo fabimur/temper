@@ -66,7 +66,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v7
 
       - name: Build the server
         run: cargo build -p temper-cli
@@ -115,7 +115,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v7
 
       # The tokenizer is trained deterministically, so regenerating it must be a no-op.
       # The model fixtures depend on the torch build and are not checked here.
