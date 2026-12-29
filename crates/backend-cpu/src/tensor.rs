@@ -74,16 +74,20 @@ pub(crate) fn from_mmap(data: MappedBytes, dtype: DType, rows: usize, cols: usiz
                 Ok(Tensor::new(rows, cols, DType::F32, CpuStorage::Mapped(data)))
             } else {
                 let values = bytes
-                    .chunks_exact(4)
-                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| f32::from_le_bytes(*c))
                     .collect();
                 Ok(owned(rows, cols, values))
             }
         }
         DType::F16 => {
             let values = bytes
-                .chunks_exact(2)
-                .map(|c| half::f16::from_le_bytes([c[0], c[1]]).to_f32())
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| half::f16::from_le_bytes(*c).to_f32())
                 .collect();
             Ok(owned(rows, cols, values))
         }

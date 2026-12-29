@@ -438,9 +438,13 @@ impl Backend for MetalBackend {
                 // Norm weights and biases are stored as f32. They are small.
                 let buffer = self.pool.fresh(rows * cols * 2)?;
                 fill_buffer(&buffer, rows * cols * 2, |dst| {
-                    for (out, value) in dst.chunks_exact_mut(2).zip(data.as_slice().chunks_exact(4)) {
-                        let value = f32::from_le_bytes([value[0], value[1], value[2], value[3]]);
-                        out.copy_from_slice(&f16::from_f32(value).to_le_bytes());
+                    for (out, value) in dst
+                        .as_chunks_mut::<2>()
+                        .0
+                        .iter_mut()
+                        .zip(data.as_slice().as_chunks::<4>().0)
+                    {
+                        *out = f16::from_f32(f32::from_le_bytes(*value)).to_le_bytes();
                     }
                 });
                 Ok(Self::owned(buffer, rows, cols, DType::F16, false))
@@ -456,8 +460,8 @@ impl Backend for MetalBackend {
             ));
         }
         let buffer = self.upload(data.len() * 2, |dst| {
-            for (out, &value) in dst.chunks_exact_mut(2).zip(data) {
-                out.copy_from_slice(&f16::from_f32(value).to_le_bytes());
+            for (out, &value) in dst.as_chunks_mut::<2>().0.iter_mut().zip(data) {
+                *out = f16::from_f32(value).to_le_bytes();
             }
         })?;
         Ok(self.pooled(buffer, rows, cols))
@@ -472,8 +476,8 @@ impl Backend for MetalBackend {
         }
         let buffer = self.pool.fresh(data.len() * 4)?;
         fill_buffer(&buffer, data.len() * 4, |dst| {
-            for (out, value) in dst.chunks_exact_mut(4).zip(data) {
-                out.copy_from_slice(&value.to_le_bytes());
+            for (out, value) in dst.as_chunks_mut::<4>().0.iter_mut().zip(data) {
+                *out = value.to_le_bytes();
             }
         });
         Ok(Self::owned(buffer, rows, cols, DType::F32, false))
@@ -505,12 +509,16 @@ impl Backend for MetalBackend {
         };
         Ok(match x.dtype {
             DType::F16 => bytes
-                .chunks_exact(2)
-                .map(|b| f16::from_le_bytes([b[0], b[1]]).to_f32())
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| f16::from_le_bytes(*b).to_f32())
                 .collect(),
             _ => bytes
-                .chunks_exact(4)
-                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
                 .collect(),
         })
     }
@@ -536,8 +544,8 @@ impl Backend for MetalBackend {
             });
         }
         let id_buffer = self.upload(ids.len() * 4, |dst| {
-            for (out, id) in dst.chunks_exact_mut(4).zip(ids) {
-                out.copy_from_slice(&id.to_le_bytes());
+            for (out, id) in dst.as_chunks_mut::<4>().0.iter_mut().zip(ids) {
+                *out = id.to_le_bytes();
             }
         })?;
         let out = if table.dtype.is_quantized() {

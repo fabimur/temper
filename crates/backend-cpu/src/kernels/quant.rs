@@ -12,7 +12,7 @@ pub const BLOCK: usize = 32;
 /// Q8_0: a scale followed by 32 signed bytes. 34 bytes per block.
 pub fn dequantize_q8_0(blocks: &[u8], out: &mut [f32]) {
     debug_assert_eq!(blocks.len() / 34 * BLOCK, out.len());
-    for (block, values) in blocks.chunks_exact(34).zip(out.chunks_exact_mut(BLOCK)) {
+    for (block, values) in blocks.as_chunks::<34>().0.iter().zip(out.as_chunks_mut::<BLOCK>().0) {
         let scale = f16::from_le_bytes([block[0], block[1]]).to_f32();
         for (value, &q) in values.iter_mut().zip(&block[2..]) {
             *value = f32::from(q as i8) * scale;
@@ -26,7 +26,7 @@ pub fn dequantize_q8_0(blocks: &[u8], out: &mut [f32]) {
 /// A nibble `n` stands for the integer `n - 8`.
 pub fn dequantize_q4_0(blocks: &[u8], out: &mut [f32]) {
     debug_assert_eq!(blocks.len() / 18 * BLOCK, out.len());
-    for (block, values) in blocks.chunks_exact(18).zip(out.chunks_exact_mut(BLOCK)) {
+    for (block, values) in blocks.as_chunks::<18>().0.iter().zip(out.as_chunks_mut::<BLOCK>().0) {
         let scale = f16::from_le_bytes([block[0], block[1]]).to_f32();
         let (low, high) = values.split_at_mut(BLOCK / 2);
         for ((lo, hi), &byte) in low.iter_mut().zip(high).zip(&block[2..]) {

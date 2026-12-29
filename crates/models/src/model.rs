@@ -244,8 +244,10 @@ fn rope_frequencies(config: &ModelConfig, file: &GgufFile) -> Result<Vec<f32>> {
         }
         let factors = file
             .data(info)?
-            .chunks_exact(4)
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c));
         for (freq, factor) in freqs.iter_mut().zip(factors) {
             *freq *= factor;
         }

@@ -87,10 +87,7 @@ fn embedding_row_matches_the_first_hidden_state() {
 
     for (pos, &id) in ids.iter().enumerate() {
         let row = &table[id as usize * WIDTH * 4..(id as usize + 1) * WIDTH * 4];
-        let row: Vec<f32> = row
-            .chunks_exact(4)
-            .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
-            .collect();
+        let row: Vec<f32> = row.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
         assert_eq!(row, hidden[pos * WIDTH..(pos + 1) * WIDTH], "token {pos}");
     }
 }

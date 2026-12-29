@@ -32,7 +32,7 @@ fn decodes_exactly(name: &str, dtype: DType) {
     // Sanity check on the fixture itself: decoding lands near the original values.
     let original = fixture.tensor("values").unwrap().to_f32().unwrap();
     let steps = if dtype == DType::Q8_0 { 127.0 } else { 7.0 };
-    for (row_got, row_original) in got.chunks_exact(32).zip(original.chunks_exact(32)) {
+    for (row_got, row_original) in got.as_chunks::<32>().0.iter().zip(original.as_chunks::<32>().0) {
         let max = row_original.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         for (g, o) in row_got.iter().zip(row_original) {
             assert!(
