@@ -84,10 +84,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Check TOML formatting
-        uses: tamasfe/taplo-action@v0.4.1
+      - name: Install taplo
+        uses: taiki-e/install-action@v2
         with:
-          args: fmt --check
+          tool: taplo
+
+      - name: Check TOML formatting
+        run: taplo fmt --check
 
       - name: Check spelling
         uses: crate-ci/typos@v1
