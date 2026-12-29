@@ -42,7 +42,11 @@ jobs:
         working-directory: fuzz
         env:
           SECONDS_TO_FUZZ: ${{ inputs.seconds || '120' }}
-        run: cargo +nightly fuzz run gguf_parse -- -max_total_time="$SECONDS_TO_FUZZ" -rss_limit_mb=2048
+        # The prebuilt cargo-fuzz is a musl binary and targets musl by default, which
+        # the address sanitizer does not support.
+        run: >-
+          cargo +nightly fuzz run --target x86_64-unknown-linux-gnu gguf_parse --
+          -max_total_time="$SECONDS_TO_FUZZ" -rss_limit_mb=2048
 
       - name: Upload the crashing input
         if: failure()
