@@ -218,10 +218,11 @@ impl Engine {
     }
 }
 
+/// How a request ended, with what its last event has to say.
 enum Outcome {
-    Completed,
+    Completed(Summary),
     Cancelled,
-    Failed,
+    Failed(RequestError),
 }
 
 /// A loaded model. The fields are dropped in this order, the backend last.
@@ -259,13 +260,19 @@ impl<B: Backend, F: Fn() -> Result<B, String>> Worker<B, F> {
                     Err(_) => return,
                 },
             };
-            let counter = match self.serve(&job) {
-                Outcome::Completed => &self.stats.completed,
-                Outcome::Cancelled => &self.stats.cancelled,
-                Outcome::Failed => &self.stats.failed,
+            let outcome = self.serve(&job);
+            let (counter, last) = match outcome {
+                Outcome::Completed(summary) => (&self.stats.completed, Some(Event::Done(summary))),
+                Outcome::Cancelled => (&self.stats.cancelled, None),
+                Outcome::Failed(error) => (&self.stats.failed, Some(Event::Error(error))),
             };
+            // Counted before the last event is sent, so whoever receives it already
+            // finds the request in the metrics.
             Stats::add(counter, 1);
             self.stats.in_flight.fetch_sub(1, Ordering::Relaxed);
+            if let Some(event) = last {
+                let _ = job.events.send(event);
+            }
         }
     }
 
@@ -303,17 +310,13 @@ impl<B: Backend, F: Fn() -> Result<B, String>> Worker<B, F> {
 
     fn serve(&mut self, job: &Job) -> Outcome {
         let stats = self.stats.clone();
-        let fail = |error: RequestError| {
-            let _ = job.events.send(Event::Error(error));
-            Outcome::Failed
-        };
         // Nobody is waiting for the answer any more.
         if job.events.is_closed() {
             return Outcome::Cancelled;
         }
         let queued = job.submitted.elapsed();
         if let Err(message) = self.load() {
-            return fail(RequestError::Unavailable(message));
+            return Outcome::Failed(RequestError::Unavailable(message));
         }
         let state = self.state.as_mut().expect("the model was just loaded");
 
@@ -322,16 +325,16 @@ impl<B: Backend, F: Fn() -> Result<B, String>> Worker<B, F> {
             Prompt::Text(text) => state.loaded.text_prompt(text),
         };
         let tokens = match tokens {
-            Ok(tokens) if tokens.is_empty() => return fail(invalid(&EngineError::EmptyPrompt)),
+            Ok(tokens) if tokens.is_empty() => return Outcome::Failed(invalid(&EngineError::EmptyPrompt)),
             Ok(tokens) if tokens.len() >= state.session.capacity() => {
                 let capacity = state.session.capacity();
-                return fail(invalid(&EngineError::PromptTooLong {
+                return Outcome::Failed(invalid(&EngineError::PromptTooLong {
                     tokens: tokens.len(),
                     capacity,
                 }));
             }
             Ok(tokens) => tokens,
-            Err(err) => return fail(invalid(&err)),
+            Err(err) => return Outcome::Failed(invalid(&err)),
         };
         if job
             .events
@@ -364,7 +367,7 @@ impl<B: Backend, F: Fn() -> Result<B, String>> Worker<B, F> {
             Err(err) => {
                 // The cache may be half written; do not let the next request reuse it.
                 state.session.clear();
-                return fail(RequestError::Internal(err.to_string()));
+                return Outcome::Failed(RequestError::Internal(err.to_string()));
             }
         };
 
@@ -375,8 +378,10 @@ impl<B: Backend, F: Fn() -> Result<B, String>> Worker<B, F> {
         Stats::add(&stats.prefill_micros, generation.prefill.as_micros() as u64);
         Stats::add(&stats.decode_micros, generation.decode.as_micros() as u64);
 
-        let cancelled = generation.finish_reason == FinishReason::Cancelled;
-        let summary = Summary {
+        if generation.finish_reason == FinishReason::Cancelled || job.events.is_closed() {
+            return Outcome::Cancelled;
+        }
+        Outcome::Completed(Summary {
             prompt_tokens: generation.prompt_tokens,
             cached_tokens: generation.cached_tokens,
             completion_tokens: generation.completion_tokens,
@@ -384,12 +389,7 @@ impl<B: Backend, F: Fn() -> Result<B, String>> Worker<B, F> {
             queued,
             prefill: generation.prefill,
             decode: generation.decode,
-        };
-        if cancelled || job.events.send(Event::Done(summary)).is_err() {
-            Outcome::Cancelled
-        } else {
-            Outcome::Completed
-        }
+        })
     }
 }
 

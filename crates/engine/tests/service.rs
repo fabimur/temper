@@ -10,6 +10,7 @@ use temper_engine::sampler::SamplerConfig;
 use temper_engine::service::{Engine, EngineConfig, Event, Prompt, Request, RequestError, Stats, SubmitError, Summary};
 use temper_loader::chat::Message;
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::error::TryRecvError;
 
 fn config() -> EngineConfig {
     let model = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/tiny-chat/tiny-chat.gguf");
@@ -90,7 +91,32 @@ fn answers_a_request_and_counts_it() {
     assert_eq!(Stats::get(&stats.completion_tokens), 24);
     assert_eq!(Stats::get(&stats.prompt_tokens), 2 * summary.prompt_tokens as u64);
     assert_eq!((Stats::get(&stats.model_loads), Stats::get(&stats.loaded)), (1, 1));
-    wait_for("the request to leave", || Stats::get(&stats.in_flight) == 0);
+    assert_eq!(Stats::get(&stats.in_flight), 0);
+}
+
+#[test]
+fn a_request_is_counted_before_its_last_event_arrives() {
+    let engine = engine(config());
+    let stats = engine.stats();
+    let empty = Request {
+        prompt: Prompt::Text(String::new()),
+        params: GenerateParams::default(),
+    };
+    for round in 1..=500 {
+        for (request, counter) in [(chat("hello", 1), &stats.completed), (empty.clone(), &stats.failed)] {
+            let mut events = engine.submit(request).unwrap();
+            // Polled, not blocked on, to look at the counters as early as possible.
+            loop {
+                match events.try_recv() {
+                    Ok(Event::Done(_) | Event::Error(_)) => break,
+                    Ok(_) => {}
+                    Err(TryRecvError::Empty) => std::hint::spin_loop(),
+                    Err(TryRecvError::Disconnected) => panic!("the request never finished"),
+                }
+            }
+            assert_eq!((Stats::get(counter), Stats::get(&stats.in_flight)), (round, 0));
+        }
+    }
 }
 
 #[test]
